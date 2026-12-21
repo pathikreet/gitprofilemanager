@@ -247,7 +247,10 @@ fn check_repository(
     }
     for key in ["user.name", "user.email"] {
         match git.config(Some(repository), &["--show-origin", "--get", key])? {
-            Some(value) => println!("{key}: {value:?}"),
+            Some(value) => match value.split_once('\t') {
+                Some((origin, value)) => println!("{key}: {value} ({origin})"),
+                None => println!("{key}: {value}"),
+            },
             None => println!("{key}: not set"),
         }
     }
