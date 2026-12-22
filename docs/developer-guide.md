@@ -153,7 +153,10 @@ Use the version in [Cargo.toml](../Cargo.toml). The packaging script rejects a n
 
 Local builds without signing credentials are unsigned test artifacts. To sign locally, install the Developer ID Application and Developer ID Installer identities in an unlocked keychain and set `APPLE_APPLICATION_IDENTITY`, `APPLE_INSTALLER_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD`, and `APPLE_TEAM_ID`. The script signs the executable and package, submits both downloads to Apple, staples the accepted package, and then generates the checksums.
 
-The [GitHub release workflow](../.github/workflows/release.yml) runs native tests on both architectures for pushes to `main` and pushed `v*` tags. Only tag pushes run the release job; pushes to `main` do not require signing secrets or publish downloads. To publish from Actions, configure the same five values as GitHub Actions secrets, plus `APPLE_CERTIFICATES_P12_BASE64` and `APPLE_CERTIFICATES_PASSWORD` for a password-protected PKCS#12 export containing both signing identities and private keys. `APPLE_APP_PASSWORD` is an Apple app-specific password for notarization. The workflow fails before publishing if signing or notarization is unsuccessful; it does not publish unsigned builds or publish to Homebrew. Once configured, push a matching tag from a reviewed commit.
+
+The [GitHub release workflow](../.github/workflows/release.yml) runs native tests on both architectures for pushes to `main` and pushed `v*` tags. The test and release jobs cache Cargo's registry index and downloaded crates by runner OS, architecture, and `Cargo.lock`. The first run for a new key downloads dependencies; compiled output is not cached.
+
+Only tag pushes run the release job; pushes to `main` do not require signing secrets or publish downloads. To publish from Actions, configure the same five values as GitHub Actions secrets, plus `APPLE_CERTIFICATES_P12_BASE64` and `APPLE_CERTIFICATES_PASSWORD` for a password-protected PKCS#12 export containing both signing identities and private keys. `APPLE_APP_PASSWORD` is an Apple app-specific password for notarization. The workflow fails before publishing if signing or notarization is unsuccessful; it does not publish unsigned builds or publish to Homebrew. Once configured, push a matching tag from a reviewed commit.
 
 ## 8. Extending the tool and troubleshooting
 
