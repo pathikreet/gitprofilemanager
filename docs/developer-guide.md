@@ -145,25 +145,38 @@ The automated checks do not prove live OAuth enrollment, provider permissions, o
 
 ### Package and publish a release
 
+#### Publish the portable ZIP (default)
+
 Use a macOS build machine with Xcode Command Line Tools and both Rust target libraries. For cross-target packaging, use rustup if the native toolchain only provides the host target.
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 sh scripts/package-release.sh v0.1.0
 cd dist
-shasum -a 256 -c gpm-v0.1.0-universal-apple-darwin.pkg.sha256
 shasum -a 256 -c gpm-v0.1.0-universal-apple-darwin.zip.sha256
 unzip -l gpm-v0.1.0-universal-apple-darwin.zip
 ```
 
-Use the version in [Cargo.toml](../Cargo.toml). The packaging script rejects a nonmatching tag, builds both locked targets, and combines them with `lipo`. The ZIP contains only `gpm`. The installer payload contains `/usr/local/bin/gpm` and `/private/etc/paths.d/gpm`; it does not run shell startup scripts. Test the ZIP from a fresh user-owned `bin` against an isolated home without Cargo on `PATH`. Use a disposable Mac or VM for an actual `.pkg` install and check `command -v gpm` in a new login shell.
-
-Local builds without signing credentials are unsigned test artifacts. To sign locally, install the Developer ID Application and Developer ID Installer identities in an unlocked keychain and set `APPLE_APPLICATION_IDENTITY`, `APPLE_INSTALLER_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD`, and `APPLE_TEAM_ID`. The script signs the executable and package, submits both downloads to Apple, staples the accepted package, and then generates the checksums.
-
+Use the version in [Cargo.toml](../Cargo.toml). The packaging script rejects a nonmatching tag, builds both locked targets, and combines them with `lipo`. The ZIP contains only `gpm`. Test it from a fresh user-owned `bin` against an isolated home without Cargo on `PATH`.
 
 The [GitHub release workflow](../.github/workflows/release.yml) runs native tests on both architectures for pushes to `main` and pushed `v*` tags. The test and release jobs cache Cargo's registry index and downloaded crates by runner OS, architecture, and `Cargo.lock`. The first run for a new key downloads dependencies; compiled output is not cached.
 
-Only tag pushes run the release job; pushes to `main` do not require signing secrets or publish downloads. To publish from Actions, configure the same five values as GitHub Actions secrets, plus `APPLE_CERTIFICATES_P12_BASE64` and `APPLE_CERTIFICATES_PASSWORD` for a password-protected PKCS#12 export containing both signing identities and private keys. `APPLE_APP_PASSWORD` is an Apple app-specific password for notarization. The workflow fails before publishing if signing or notarization is unsuccessful; it does not publish unsigned builds or publish to Homebrew. Once configured, push a matching tag from a reviewed commit.
+Only tag pushes publish downloads. Leave the Actions variable `PUBLISH_SIGNED_MACOS_PKG` unset or set it to `false`. Push a matching tag (for example `v0.1.0`) from a reviewed commit. When both test jobs pass, Actions publishes the universal ZIP and its SHA-256 checksum. No Apple account or signing secrets are needed. The release notes say that the binary is not Developer ID-signed or notarized and that no `.pkg` is included. This workflow does not publish to Homebrew.
+
+#### Enable the signed `.pkg` later
+
+1. Create an Apple Account, enable two-factor authentication, and enroll in the paid Apple Developer Program. Record the Apple Account email and Developer Team ID.
+2. Create certificate signing requests on a trusted Mac using Keychain Access. In the Apple Developer portal, request **Developer ID Application** for `gpm` and **Developer ID Installer** for the `.pkg`. Import both certificates into the Keychain where their private keys were generated. Export both identities (including their private keys) together into a password-protected `.p12`. Generate an **app-specific password** in the Apple Account's sign-in settings for notarization.
+3. Under **GitHub repository → Settings → Secrets and variables → Actions → Secrets**, add:
+   - `APPLE_CERTIFICATES_P12_BASE64`: the `.p12` encoded as a single line of Base64.
+   - `APPLE_CERTIFICATES_PASSWORD`: the `.p12` export password.
+   - `APPLE_APPLICATION_IDENTITY` and `APPLE_INSTALLER_IDENTITY`: the exact Keychain identity names for the two Developer ID certificates.
+   - `APPLE_ID`, `APPLE_APP_PASSWORD`, and `APPLE_TEAM_ID`: the Apple Account email, app-specific password (not the Apple Account password), and Developer Team ID.
+4. Under **Actions → Variables**, add the repository variable `PUBLISH_SIGNED_MACOS_PKG` with value `true`. Restrict who can push release tags, and push a **new** matching `v*` tag after updating the version in [Cargo.toml](../Cargo.toml) and the lockfile. Changing the variable does not modify existing GitHub releases.
+
+Keep the `.p12`, its password, and the app-specific password out of the repository and logs. The signed workflow uses a temporary keychain, signs the binary and `.pkg`, submits the `.zip` and `.pkg` to Apple, and staples the accepted ticket to the `.pkg` before generating both checksums. Missing secrets, signing failures, or notarization failures stop publication; opting in never falls back to the unsigned ZIP.
+
+To try the signed path locally, keep the identities in an unlocked Keychain, set `APPLE_APPLICATION_IDENTITY`, `APPLE_INSTALLER_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD`, and `APPLE_TEAM_ID`, and run `sh scripts/package-release.sh --signed v0.1.0` with the matching tag. Verify the `.pkg.sha256` and `.zip.sha256` in `dist`. Install the `.pkg` only on a disposable Mac or VM for testing and check `command -v gpm` in a new login shell. It registers `/usr/local/bin` without editing shell startup files.
 
 ## 8. Extending the tool and troubleshooting
 

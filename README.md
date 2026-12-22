@@ -9,9 +9,9 @@ See the [gpm manual](./docs/user-guide.md) for the full [command reference](./do
 
 ## Install
 
-When a release is available, download the universal `.pkg` installer from **GitHub Releases**. It works on both Mac architectures and makes `gpm` available on `PATH` in standard macOS login shells. A portable `.zip` and optional SHA-256 checksums for both downloads are also provided. You need Git, but **not Rust or Cargo**. Follow the [installation steps](./docs/user-guide.md#install-steps).
+On an Apple Silicon or Intel Mac, use the [one-command terminal installer](./docs/user-guide.md#install-from-the-terminal) or [download the ZIP and install it manually](./docs/user-guide.md#optional-install-the-zip-manually). Neither requires administrator access. You need Git, but **not Rust or Cargo**. Linux is not currently supported.
 
-Prefer the terminal? Use the [curl installation instructions](./docs/user-guide.md#install-from-the-terminal) to download, verify, and install the portable ZIP.
+The default release is not Apple Developer ID-signed or notarized. If a release also offers a signed `.pkg`, you can [use the installer instead](./docs/user-guide.md#optional-install-the-signed-pkg).
 
 Building from source is optional: run `cargo install --path . --locked` with a native Rust toolchain. See [where state lives](./docs/user-guide.md#choose-where-state-lives) before switching between installation methods.
 
