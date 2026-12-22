@@ -99,6 +99,8 @@ A configuration operation follows this sequence:
 4. Create required directories and config files before replacing the entry point; remove obsolete files and eligible empty directories afterward. Each file replacement is atomic, but the multi-file transaction is recoverable rather than globally atomic.
 5. Clear the journal, persist the completed revision, and verify the applied files. A no-op plan creates no additional revision.
 
+The state lock guard explicitly unlocks when the operation leaves scope. Closing the parent descriptor alone can leave a macOS file lock held until a forked child closes its inherited copy on exec.
+
 Keep the combined persisted and staged state strictly below **100,000,000 bytes**. The ledger records serialized revision sizes and the actual manifest size. Prune oldest eligible revisions first while protecting the baseline and the current transaction. The write must reserve room to finalize; if protected data cannot fit, refuse the configuration change. Schema versions and user-visible revision numbers are separate: the current implementation refuses unknown schemas rather than guessing how to restore them.
 
 `gpm recover --preview` inspects a pending transaction. Recovery resumes an approved change only when every affected path still matches its recorded before or after image. If the user made a conflicting edit, explain the conflict rather than overwriting it. `gpm nuke --preview` and `gpm rollback --initial --preview` both preview restoration of the protected baseline independently of retained history. They share the same rollback implementation. Rollback does not remove nonempty project directories, uninstall tools, revoke credentials, or restore repositories moved to Trash.
