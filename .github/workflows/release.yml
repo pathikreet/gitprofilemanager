@@ -63,7 +63,14 @@ jobs:
       - name: Install Rust build targets
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
+      - name: Package the portable macOS ZIP
+        if: vars.PUBLISH_SIGNED_MACOS_PKG != 'true'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: sh scripts/package-release.sh "$RELEASE_TAG"
+
       - name: Sign, notarize, and package the universal binary
+        if: vars.PUBLISH_SIGNED_MACOS_PKG == 'true'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           APPLE_CERTIFICATES_P12_BASE64: ${{ secrets.APPLE_CERTIFICATES_P12_BASE64 }}
@@ -98,15 +105,21 @@ jobs:
           security list-keychains -d user -s "$keychain"
           rm -f "$certificates"
           umask 022
-          sh scripts/package-release.sh "$RELEASE_TAG"
+          sh scripts/package-release.sh --signed "$RELEASE_TAG"
 
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
+          PUBLISH_SIGNED_MACOS_PKG: ${{ vars.PUBLISH_SIGNED_MACOS_PKG }}
         run: |
+          set -eu
           release="gpm-${RELEASE_TAG}-universal-apple-darwin"
-          gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
-            "dist/$release.pkg" "dist/$release.pkg.sha256" \
-            "dist/$release.zip" "dist/$release.zip.sha256"
+          set -- "dist/$release.zip" "dist/$release.zip.sha256"
+          notes="Portable macOS ZIP (Apple Silicon and Intel). The binary is not Apple Developer ID-signed or notarized. No .pkg installer is included."
+          if [ "$PUBLISH_SIGNED_MACOS_PKG" = true ]; then
+            set -- "$@" "dist/$release.pkg" "dist/$release.pkg.sha256"
+            notes="Developer ID-signed and Apple-notarized macOS downloads for Apple Silicon and Intel."
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes --notes "$notes" "$@"
