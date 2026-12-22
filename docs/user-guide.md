@@ -8,33 +8,16 @@ The universal macOS ZIP works natively on Apple Silicon (`arm64`) and Intel (`x8
 
 ### Install from the terminal
 
-On macOS, set `tag` to a published version from [GitHub Releases](https://github.com/pathikreet/gitprofilemanager/releases), including the `v`. The script downloads the macOS universal ZIP and its checksum over HTTPS, verifies the ZIP **before** extracting it, and installs `gpm` in `~/.local/bin` without administrator access.
+Paste this command into a macOS zsh, bash, or sh terminal. It downloads [the installer](../scripts/install.sh) to a temporary file and runs it only after the download succeeds. The installer verifies the latest release ZIP against its SHA-256 checksum **before** extracting it and installs `gpm` in `~/.local/bin` without administrator access.
 
 ```sh
-(
-
-  set -eu
-  if [ "$(uname -s)" != 'Darwin' ]; then
-    printf '%s\n' 'This gpm release installer requires macOS.' >&2
-    exit 1
-  fi
-
-  tag='v0.1.0'
-  archive="gpm-${tag}-universal-apple-darwin.zip"
-  release="https://github.com/pathikreet/gitprofilemanager/releases/download/${tag}"
-  scratch=$(mktemp -d "${TMPDIR:-/tmp}/gpm-install.XXXXXXXX")
-  trap 'rm -f -- "$scratch/$archive" "$scratch/$archive.sha256" "$scratch/gpm"; rmdir -- "$scratch"' EXIT
-  cd "$scratch"
-
-  curl -fsSL --proto '=https' --proto-redir '=https' \
-    -O "$release/$archive" -O "$release/$archive.sha256"
-  shasum -a 256 -c "$archive.sha256"
-  unzip -q "$archive" gpm
-  mkdir -p "$HOME/.local/bin"
-  install -m 755 gpm "$HOME/.local/bin/gpm"
-  "$HOME/.local/bin/gpm" --version
-)
+(tmp=$(mktemp) && trap 'rm -f -- "$tmp"' EXIT &&
+  curl -fsSL --proto '=https' --proto-redir '=https' -o "$tmp" \
+    https://raw.githubusercontent.com/pathikreet/gitprofilemanager/main/scripts/install.sh &&
+  /bin/sh "$tmp")
 ```
+
+You can [review the installer](../scripts/install.sh) before running it. To install a specific [published version](https://github.com/pathikreet/gitprofilemanager/releases), add it as an argument: `/bin/sh "$tmp" 0.1.0)`.
 
 After it succeeds, add the directory to `PATH` for the current zsh, bash, or sh terminal if needed:
 
@@ -78,7 +61,7 @@ If verification fails, stop and re-download both files from the same release. A 
 
 ### Optional: install the ZIP manually
 
-Download the universal `.zip`, verify its checksum, and extract it. Put `gpm` in an existing user-owned `bin` directory on `PATH`. If you don't have one, run the following from the directory containing the extracted `gpm`:
+Download the universal `.zip` and its matching `.sha256` from [GitHub Releases](https://github.com/pathikreet/gitprofilemanager/releases), verify the checksum, and extract the ZIP. Put `gpm` in an existing user-owned `bin` directory on `PATH`. If you don't have one, run the following from the directory containing the extracted `gpm`:
 
 ```sh
 mkdir -p "$HOME/.local/bin" &&
