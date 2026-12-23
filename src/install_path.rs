@@ -7,13 +7,72 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::common::{
-    files::{self, Image},
-    paths::{self, USER_BIN},
-    process,
-    shell::{InteractiveShell, LEGACY_GPM_LAUNCHER_DIR, LEGACY_GPM_MARKER},
-    terminal,
+use crate::{
+    common::{
+        files::{self, Image},
+        paths::{self, Paths, USER_BIN},
+        process,
+        shell::{InteractiveShell, LEGACY_GPM_LAUNCHER_DIR, LEGACY_GPM_MARKER},
+        terminal,
+    },
+    gh_cli::LauncherMigration,
+    state::Store,
 };
+
+pub fn migrate(paths: &Paths, store: Store, preview: bool) -> Result<()> {
+    let uid = rustix::process::geteuid().as_raw();
+    let bin = paths::portable_bin(&paths.home, &paths.exe)
+        .context("Run installation migration from the new user-owned bin directory.")?;
+    ensure!(
+        uid != 0
+            && fs::metadata(&paths.home)?.uid() == uid
+            && fs::metadata(bin)?.uid() == uid
+            && fs::metadata(&paths.exe)?.uid() == uid,
+        "Run installation migration as the owner of the per-user installation."
+    );
+
+    let migration = store.installation_migration(paths)?;
+    let launcher = LauncherMigration::inspect(paths)?;
+    if migration.is_none() && launcher.is_none() {
+        return Ok(());
+    }
+    if migration.is_none() {
+        store.verify()?;
+    }
+    println!(
+        "Migrate managed profiles in {} to {}:",
+        paths.state.display(),
+        paths.exe.display()
+    );
+    if let Some((plan, previous)) = &migration {
+        for path in previous {
+            println!(
+                "  Replace managed credential references to {}",
+                path.display()
+            );
+        }
+        plan.show();
+    }
+    if let Some(launcher) = &launcher {
+        launcher.show();
+    }
+    if preview {
+        return Ok(());
+    }
+    if let Some((plan, _)) = migration {
+        store.commit(plan)?;
+    }
+    if let Some(launcher) = launcher {
+        launcher
+            .apply(&paths.exe)
+            .context("Could not retarget the managed gh launcher. Resolve the error and rerun `gpm migrate-install`.")?;
+    }
+
+    println!(
+        "Managed profiles now use the new installation. Previous binaries, credentials, and history were kept."
+    );
+    Ok(())
+}
 
 fn retire_legacy_launcher(home: &Path) -> Result<()> {
     let bin = home.join(LEGACY_GPM_LAUNCHER_DIR);

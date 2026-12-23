@@ -17,7 +17,7 @@ Paste this command into a macOS zsh, bash, or sh terminal. It downloads [the ins
   /bin/sh "$tmp")
 ```
 
-You can [review the installer](../scripts/install.sh) before running it. To install a specific [published version](https://github.com/pathikreet/gitprofilemanager/releases), add it as an argument before the closing `)`. Choose which history to reuse if asked. For unattended upgrades, set `GITPROFILEMANAGER_STATE_DIR` to the existing state directory first. Running the installer includes [adding `~/.local/bin` to PATH](#add-the-per-user-install-to-path) when it's missing. Older releases without this installer mode require the directory to already be on PATH. Releases that predate state selection also require that no earlier installation or managed state is detected.
+You can [review the installer](../scripts/install.sh) before running it. To install a specific [published version](https://github.com/pathikreet/gitprofilemanager/releases), add it as an argument before the closing `)`. Choose which history to reuse if asked. For unattended upgrades, set `GITPROFILEMANAGER_STATE_DIR` to the existing state directory first. Running the installer includes [adding `~/.local/bin` to PATH](#add-the-per-user-install-to-path) when it's missing and [moving managed helper references](#switch-from-an-older-installation) if needed. Older releases without migration support can only be installed this way when there is no earlier installation or managed state.
 
 If you prefer to set PATH yourself, use this in your current zsh, bash, or sh terminal:
 
@@ -37,7 +37,7 @@ Only signed releases include a `.pkg`. If the release has no `.pkg`, use the ZIP
 
 1. Download `gpm-<tag>-universal-apple-darwin.pkg` from [GitHub Releases](https://github.com/pathikreet/gitprofilemanager/releases).
 
-2. Double-click the signed installer. The welcome screen explains that Install includes PATH setup for your zsh or Bash login shell. The package installs `~/.local/bin/gpm` only for your account and doesn't change system PATH settings.
+2. Double-click the signed installer. The welcome screen explains that Install includes PATH setup for your zsh or Bash login shell and migrates managed helpers from an older binary when needed. The package installs `~/.local/bin/gpm` only for your account and doesn't change system PATH settings. If the Installer log says the history cannot be selected automatically, use the shell installer to choose it interactively.
 3. In Terminal, run the following to review state and preview setup. If Terminal was already open, use the full path as shown or [activate the updated PATH](#use-gpm-in-a-terminal-that-is-already-open).
 
 ```sh
@@ -92,13 +92,24 @@ Use a native Rust toolchain and run `cargo install --path . --locked` from the s
 
 ### Choose where state lives
 
-New `.pkg` and portable installations share `~/Library/Application Support/GitProfileManager` as the default per-user state directory. The sole history in that location is reused automatically. If saved state is found outside the default or more than one history is found, select one before using `gpm` without an override. The shell installer offers the choice before installing; with the `.pkg`, run `gpm state` from your own account after installation.
+New `.pkg` and portable installations share `~/Library/Application Support/GitProfileManager` as the default per-user state directory. The sole history in that location is reused automatically. If saved state is found outside the default or more than one history is found, select one before migrating. The shell installer offers the choice before installing. The `.pkg` uses a previously saved choice or the unambiguous default; use the shell installer if you need to choose a history during install.
 
 `gpm state` checks the default, `~/.local/bin/.gitprofilemanager`, and the old locations beside portable executables it finds on `PATH`. If you originally used a custom path, enter it when prompted or run `gpm state --state-dir "/path/to/original/state"`. An arbitrary custom location cannot be discovered unless you provide it. The selected directory must have an existing manifest for your global Git config. `gpm` saves only the directory path in a private `~/.gitprofilemanager-state-dir` file that both installed copies read; it never merges or moves histories.
 
 For commands other than `gpm state`, `--state-dir` and `GITPROFILEMANAGER_STATE_DIR` temporarily override the saved selection without changing it. When running from a build directory, still provide an explicit state directory. Changing state locations does not migrate profiles. Do not initialize a second state directory against the same managed global Git config. An existing state directory must have permissions `0700`.
 
-If your GitHub helper still points to the old executable after you switch install methods, run setup with the new executable and the same state directory to refresh the managed helper paths before removing the old copy.
+### Switch from an older installation
+
+When a selected history still points to another binary, both installers update its generated GitHub credential helpers and any managed `gh` launcher to use the new copy. The shell installer prints the changes; the `.pkg` discloses them on the welcome screen and records details in the Installer log. This preserves your existing profile names, accounts, Git settings, and rollback history. It doesn't edit borrowed or unmanaged Git config, delete the prior binary, or merge histories. A rollback to an earlier managed revision keeps its helpers pointed at the copy running the rollback.
+
+For an already installed copy or a manual move to a stable, user-owned `bin` directory, run the new binary by full path to review and then apply the same change:
+
+```sh
+"$HOME/.local/bin/gpm" migrate-install --preview
+"$HOME/.local/bin/gpm" migrate-install
+```
+
+If migration reports conflicting Git edits, review `gpm setup --preview` using the previous installation before retrying instead of overwriting them. Use the new binary for profile management even if an older copy is still earlier on `PATH`.
 
 ## Command reference
 
@@ -120,6 +131,7 @@ In the syntax below, brackets mark optional arguments and angle brackets mark va
 | [`uninstall`](#gpm-uninstall) | `gpm uninstall [--preview]` | Remove this installed copy of `gpm`; retain private state and Git data. |
 | [`history`](#gpm-history) | `gpm history` | Show retained revisions and the protected initial baseline. |
 | [State selection](#choose-where-state-lives) | `gpm state [--state-dir <PATH>]` | Find or select the existing state shared by installed copies. |
+| [Installation migration](#switch-from-an-older-installation) | `gpm migrate-install [--preview]` | Retarget the selected history's managed helpers and launcher to this binary. |
 | [PATH setup](#add-the-per-user-install-to-path) | `gpm add-to-path` | Offer to add the official per-user install directory without duplicating it. |
 | [`rollback`](#gpm-rollback) | `gpm rollback [<REVISION>] [--preview]` or `gpm rollback --initial [--preview]` | Restore a previous, specific, or initial revision. |
 | [`nuke`](#gpm-nuke) | `gpm nuke [--preview]` | Restore the original Git configuration. Equivalent to `gpm rollback --initial`. |
@@ -201,7 +213,11 @@ You don't need to re-enter the directory or author, or sign in again. Finish con
 
 Adoption supports direct, case-sensitive `gitdir:` directory rules with a trailing slash and a separate local config file under your home directory that defines the author name and email. It does not convert wildcard, case-insensitive, ambiguous, overlapping, indirectly included, or work-only archived rules. To preserve a rule without adopting it, choose **Keep original config and its includeIf rules in the global file** under **Reconcile Git configuration**.
 
-The existing target file is left intact. Native `git` and `gh` keep their existing behavior; `gpm clone` still requires a provider account configured through `gpm`. Author or account changes made later in setup go into a separate override file. Removing the adopted profile removes its route while other managed profiles remain, but keeps its original target file. Removing the last managed profile or rolling back to the initial state restores the original Git config, including any manual rules it contained.
+When adopting a profile, choose **Manage the original file in place** to let `gpm` add settings directly to the existing file. For example, adding a GitHub.com account to `work` adds a managed credential section to `~/.gitconfig-work` without replacing the existing GitHub Enterprise helper. The original `includeIf` stays in the same position, so later Git settings can still override it. The file must be user-owned, not writable by others, and referenced only once directly by the global Git config. If the file is shared or you don't want `gpm` to edit it, choose **Leave the original file untouched** to use a separate override file.
+
+For a previously adopted profile, run `gpm setup`, open **Profile: work → Take ownership of …**, and configure the account under the matching directory. Select **Review all profiles and apply** to approve the change. Any existing `gpm` override for that directory moves into the original file. Existing sign-ins are not imported as provider accounts; `gpm clone` still requires a provider account configured through `gpm`.
+
+Removing the profile or rolling back to a revision before `gpm` owned the file restores its original contents and permissions. Removing the last managed profile or rolling back to the initial state also restores the original global Git config, including its manual rules. `gpm` stops rather than overwriting external edits to the adopted file.
 
 ### Choose an HTTPS credential method
 
@@ -225,7 +241,7 @@ The `gpm list` warning starts with **Drift Detected**, in blinking red on termin
 - **Keep as-is** (the default) keeps the change at its current scope. A global setting can affect repos outside your profiles; a global helper may pick the wrong account there. Keeping a directory-specific edit limits it to repos using that config, including any directories that share it.
 - **Move to profile** puts a compatible change, such as `pull.rebase`, `init.defaultBranch`, an author edit, or a supported HTTPS helper, in one managed profile. It may replace settings there. Moving from global removes the direct setting from the global file; moving a profile edit restores its previous setting at the source. Moved global helpers are profile defaults, not new managed accounts. Explicit directory accounts and repository-local settings can still override defaults. Moving an initial branch does not rename existing branches.
 
-The preview shows choices without printing values or writing files. Safe new directory rules can be adopted in place. There is no move for a deleted value or a setting that must stay at its current scope. Changed generated routes, borrowed include files, unsupported helpers, and layouts that cannot be read safely require manual review; `gpm` leaves those files untouched and blocks writes and profile-aware clones until the conflict is resolved. Approved reconciliation keeps the protected original available for `gpm nuke`.
+The preview shows choices without printing values or writing files. Safe new directory rules can be adopted without taking ownership of their targets. There is no move for a deleted value or a setting that must stay at its current scope. Edits to adopted include files, unsupported changes to generated routes or helpers, and layouts that cannot be read safely require manual review; `gpm` leaves those files untouched and blocks writes and profile-aware clones until the conflict is resolved. Approved reconciliation keeps the protected original available for `gpm nuke`.
 
 Existing SSH setups can keep working through ordinary Git. `gpm` does not generate SSH keys, install SSH aliases, alter remote URLs, or set up an automatic `gh` account-switching hook.
 

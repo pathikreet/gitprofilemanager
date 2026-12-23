@@ -90,6 +90,7 @@ pub fn run(paths: &Paths, operation: Operation) -> Result<()> {
         Operation::Remove { profile, preview } => remove(paths, store, &profile, preview),
 
         Operation::Uninstall { preview } => crate::uninstall::run(paths, &store, preview),
+        Operation::MigrateInstall { preview } => crate::install_path::migrate(paths, store, preview),
 
         Operation::Rollback {
             revision,
@@ -160,7 +161,7 @@ fn rollback(
     initial: bool,
     preview: bool,
 ) -> Result<()> {
-    let plan = store.rollback(revision, initial)?;
+    let plan = store.rollback(paths, revision, initial)?;
     plan.show();
     let question = if initial {
         "Restore the original Git configuration?"
@@ -452,7 +453,12 @@ fn show_profiles(profiles: &Profiles) {
         }
 
         if let Some(rule) = profiles.adopted.get(root) {
-            println!("  existing Git settings: {}", rule.file.display());
+            let mode = if rule.in_place {
+                "managed in place"
+            } else {
+                "borrowed Git settings"
+            };
+            println!("  {mode}: {}", rule.file.display());
         }
         for (host, account) in &route.accounts {
             println!("  {host}: {} ({})", account.user, account.method.label());

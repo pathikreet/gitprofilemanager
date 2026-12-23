@@ -4,6 +4,7 @@
 <body>
 <p>GitProfileManager installs <code>gpm</code> in <code>~/.local/bin</code> for your account only.</p>
 <p>Installation includes PATH setup for your zsh or Bash login shell. It updates your shell startup file so new terminals can find <code>gpm</code> without adding a duplicate PATH entry. System settings and other accounts are not changed.</p>
-<p>After installation, run <code>~/.local/bin/gpm state</code> in Terminal to review existing profiles and history.</p>
+<p>If your selected history uses an older <code>gpm</code> at another path, Install updates its managed Git credential helpers and GitHub CLI launcher to use this copy. Your profiles, credentials, history, and old binary are kept. See the Installer log for details.</p>
+<p>If your existing history has not been selected and is outside the default location, use the shell installer to select it interactively before switching installations.</p>
 </body>
 </html>

@@ -121,6 +121,6 @@ jobs:
           if [ "$PUBLISH_SIGNED_MACOS_PKG" = true ]; then
             set -- "$@" "dist/$release.pkg" "dist/$release.pkg.sha256"
 
-            notes="Developer ID-signed and Apple-notarized macOS downloads for Apple Silicon and Intel. The .pkg installs to ~/.local/bin/gpm for the current user and includes zsh or Bash login PATH setup. Run \`~/.local/bin/gpm state\` to review existing state."
+            notes="Developer ID-signed and Apple-notarized macOS downloads for Apple Silicon and Intel. The .pkg installs to ~/.local/bin/gpm for the current user, sets up login-shell PATH, and retargets the selected history's managed helpers to the new copy when needed. It keeps older binaries and rollback history."
           fi
           gh release create "$RELEASE_TAG" --verify-tag --generate-notes --notes "$notes" "$@"

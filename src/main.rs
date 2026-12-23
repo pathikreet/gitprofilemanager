@@ -52,12 +52,10 @@ enum Operation {
         #[arg(long, conflicts_with = "profile")]
         migrate: bool,
     },
-
     /// Supply the setup script to source from the current zsh or bash.
     SetupShell,
     /// List configured profiles and routes without contacting providers.
     List,
-
     /// Check the selected profile, effective identity, and HTTPS credential routing.
     Check {
         #[arg(default_value = ".")]
@@ -72,7 +70,6 @@ enum Operation {
         #[arg(long)]
         preview: bool,
     },
-
     /// Uninstall this copy of gpm while preserving state, repositories, and credentials.
     Uninstall {
         /// Show what would be removed without uninstalling.
@@ -88,7 +85,6 @@ enum Operation {
         #[arg(long)]
         preview: bool,
     },
-
     /// Restore the protected original Git configuration without deleting repositories.
     Nuke {
         /// Show what would be restored without changing configuration.
@@ -97,10 +93,14 @@ enum Operation {
     },
     /// Show retained revision numbers.
     History,
-
     /// Find and select the existing state shared by installed copies.
     State,
-
+    /// Move the selected history's managed helpers to this installation.
+    MigrateInstall {
+        /// Show which managed references would change without writing them.
+        #[arg(long)]
+        preview: bool,
+    },
     /// Add the per-user installation directory to your shell PATH if needed.
     #[command(alias = "path")]
     AddToPath {
@@ -117,7 +117,6 @@ enum Operation {
     },
     /// Clone using the profile for the destination directory.
     Clone { url: String, destination: PathBuf },
-
     #[command(hide = true)]
     CredentialHelper {
         host: String,

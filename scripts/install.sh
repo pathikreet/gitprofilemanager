@@ -53,7 +53,8 @@ reported=$(./gpm --version) || fail "The downloaded binary could not run on this
 [ "$reported" = "gpm ${tag#v}" ] || fail "The binary version does not match $tag."
 bin_dir="$HOME/.local/bin"
 
-[ ! -d "$bin_dir/gpm" ] || fail "Can't install over the directory $bin_dir/gpm."
+[ ! -d "$bin_dir/gpm" ] && [ ! -L "$bin_dir/gpm" ] ||
+    fail "Can't install over a directory or symbolic link at $bin_dir/gpm."
 
 configure_path=false
 case ":${PATH-}:" in
@@ -68,8 +69,11 @@ case ":${PATH-}:" in
         ;;
 esac
 
-if ./gpm state --help >/dev/null 2>&1; then
+migrate_install=false
+if ./gpm migrate-install --help >/dev/null 2>&1; then
+    migrate_install=true
     (cd "$caller" && "$scratch/gpm" state) || fail "No binary was installed."
+    printf 'If managed profiles use a different gpm, this install will move their helper references to %s.\n' "$bin_dir/gpm"
 else
     (
         cd "$caller"
@@ -89,9 +93,8 @@ else
             [ -e "$bin_dir/.gitprofilemanager/manifest.json" ] ||
             [ -e "$HOME/Library/Application Support/GitProfileManager/manifest.json" ] ||
             [ "$managed" = yes ]; then
-            fail "$tag predates shared state selection. Use a newer release to upgrade an existing installation."
+            fail "$tag does not support migrating an existing installation. Use a newer release."
         fi
-        printf '%s\n' "Note: $tag predates shared state selection."
     )
 fi
 mkdir -p "$bin_dir"
@@ -100,5 +103,10 @@ install -m 755 gpm "$bin_dir/gpm"
 if "$configure_path"; then
     (cd "$caller" && "$bin_dir/gpm" add-to-path --yes) ||
         fail "The binary was copied, but required PATH setup failed. Resolve the error and rerun the installer."
+fi
+
+if "$migrate_install"; then
+    (cd "$caller" && "$bin_dir/gpm" migrate-install) ||
+        fail "The binary was copied, but profile migration failed. Resolve the error and rerun the installer."
 fi
 printf 'Installed %s at %s\n' "$reported" "$bin_dir/gpm"
