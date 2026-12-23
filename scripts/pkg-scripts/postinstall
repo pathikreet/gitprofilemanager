@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+
+fail() {
+    printf 'gpm package: %s\n' "$*" >&2
+    exit 1
+}
+
+target=${2:?Missing install target}
+target=${target%/}
+if [ "$target" = /.local/bin ]; then
+    case "${3:-}" in
+        /*) target=${3%/}$target ;;
+    esac
+fi
+case "$target" in
+    /*/.local/bin) home=$(CDPATH='' cd -- "${target%/.local/bin}" && pwd -P) ;;
+    *) fail "Cannot identify a user home for the install target: $target" ;;
+esac
+
+owner=$(/usr/bin/stat -f '%u' "$home")
+uid=$(/usr/bin/id -u)
+if [ "$owner" -eq 0 ] || { [ "$uid" -ne 0 ] && [ "$uid" -ne "$owner" ]; }; then
+    fail "The install target must belong to the installing user."
+fi
+account=$(/usr/bin/dscacheutil -q user -a uid "$owner")
+account_home=$(printf '%s\n' "$account" | /usr/bin/sed -n 's/^dir: //p')
+shell=$(printf '%s\n' "$account" | /usr/bin/sed -n 's/^shell: //p')
+[ -n "$account_home" ] && [ -n "$shell" ] ||
+    fail "Could not read the target user's home and login shell."
+account_home=$(CDPATH='' cd -- "$account_home" && pwd -P)
+[ "$home" = "$account_home" ] || fail "The install target is not the account's home directory."
+
+# Do not inherit the Installer service's PATH or run a user-owned binary as root.
+set -- /usr/bin/env -i "HOME=$home" PATH=/usr/bin:/bin \
+    "$home/.local/bin/gpm" add-to-path --yes --login-shell "$shell"
+if [ "$uid" -eq 0 ]; then
+    set -- /usr/bin/sudo -n -u "#$owner" -- "$@"
+fi
+"$@" || fail "Required PATH setup failed. See the Installer log for details."

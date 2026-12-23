@@ -10,7 +10,7 @@ See the [gpm manual](./docs/user-guide.md) for the full [command reference](./do
 
 On an Apple Silicon or Intel Mac, use the [one-command terminal installer](./docs/user-guide.md#install-from-the-terminal) or [download the ZIP and install it manually](./docs/user-guide.md#optional-install-the-zip-manually). Neither requires administrator access. You need Git, but **not Rust or Cargo**. Linux is not currently supported.
 
-The default release is not Apple Developer ID-signed or notarized. If a release also offers a signed `.pkg`, you can [use the installer instead](./docs/user-guide.md#optional-install-the-signed-pkg).
+The default release is not Apple Developer ID-signed or notarized. If a release also offers a signed `.pkg`, you can [use it instead](./docs/user-guide.md#optional-install-the-signed-pkg). Both official installers use `~/.local/bin/gpm` for the current user.
 
 Building from source is optional: run `cargo install --path . --locked` with a native Rust toolchain. See [where state lives](./docs/user-guide.md#choose-where-state-lives) before switching between installation methods.
 

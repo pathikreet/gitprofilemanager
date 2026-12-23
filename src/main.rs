@@ -101,8 +101,15 @@ enum Operation {
     /// Find and select the existing state shared by installed copies.
     State,
 
-    /// Choose which installed gpm takes precedence on PATH.
-    Path,
+    /// Add the per-user installation directory to your shell PATH if needed.
+    #[command(alias = "path")]
+    AddToPath {
+        /// Apply the PATH update without a separate confirmation.
+        #[arg(long)]
+        yes: bool,
+        #[arg(long, hide = true, requires = "yes")]
+        login_shell: Option<PathBuf>,
+    },
     /// Inspect or finish an already approved interrupted transaction.
     Recover {
         #[arg(long)]
@@ -149,7 +156,9 @@ fn main() -> ExitCode {
 
         Operation::State => state_location::choose(cli.state_dir.as_deref()),
 
-        Operation::Path => install_path::choose(),
+        Operation::AddToPath { yes, login_shell } => {
+            install_path::configure(yes, login_shell.as_deref())
+        }
         operation => common::paths::Paths::resolve(cli.state_dir.as_deref())
             .and_then(|paths| app::run(&paths, operation)),
     };

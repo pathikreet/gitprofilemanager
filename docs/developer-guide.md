@@ -89,11 +89,11 @@ For a first HTTPS clone, `gpm clone` selects the destination route, requires a m
 
 ## 5. Manifest, transaction, and rollback invariants
 
-State defaults to `~/Library/Application Support/GitProfileManager` for installed binaries. The shell installer runs `gpm state` before replacing a binary. The system `.pkg` does not inspect a user's home from a privileged installation process; `gpm state` runs in the user's Terminal after installation. A single history at the default is reused automatically; non-default or ambiguous histories require a choice. `gpm state` validates the existing manifest and records the chosen path in the per-user `~/.gitprofilemanager-state-dir` file (`0600`). An explicit state override on other commands bypasses discovery without changing the saved choice.
+State defaults to `~/Library/Application Support/GitProfileManager` for installed binaries. The shell installer runs `gpm state` before replacing a binary. After a `.pkg` installation, `gpm state` still runs in the user's Terminal. A single history at the default is reused automatically; non-default or ambiguous histories require a choice. `gpm state` validates the existing manifest and records the chosen path in the per-user `~/.gitprofilemanager-state-dir` file (`0600`). An explicit state override on other commands bypasses discovery without changing the saved choice.
 
 The state directory uses mode `0700`; `manifest.json` uses `0600`. The JSON manifest records the schema and global entry point, protected first-touch snapshots, retained revisions, pending changes, and size ledger. It contains copies of managed Git config, which **can include secrets from existing files**. Never share it, add it to version control, or print raw snapshot contents.
 
-Binary selection is separate from state selection. Discovery checks the standard install locations and all executable `gpm` entries on the user's PATH, resolving symlinks to avoid duplicate choices. After installation, the shell installer offers `gpm path`; `.pkg` users can run it from their own shell. An approved choice prepends a user-owned directory containing only a `gpm` symlink rather than changing the precedence of other tool directories. Skipping and non-interactive use do not write shell files.
+Both installers install to `~/.local/bin/gpm` and require `gpm add-to-path --yes` unless the shell installer already sees the directory on PATH. The `.pkg` welcome screen discloses the change; its [postinstall hook](../scripts/pkg-scripts/postinstall) validates the target account and runs the shared editor as that account, never as root. The GUI selects the default zsh or Bash login startup file without sourcing it. The startup block doesn't duplicate or reorder PATH entries and can replace an unchanged old launcher block. Other binaries are still considered for state discovery, not binary selection.
 
 A configuration operation follows this sequence:
 
@@ -142,6 +142,8 @@ The automated checks do not prove live OAuth enrollment, provider permissions, o
 
 ### Package and publish a release
 
+New installers must follow the [per-user installation ADR](adr/0001-per-user-installation.md) for binary placement, state reuse, and required `PATH` setup.
+
 #### Publish the portable ZIP (default)
 
 Use a macOS build machine with Xcode Command Line Tools and both Rust target libraries. For cross-target packaging, use rustup if the native toolchain only provides the host target.
@@ -173,7 +175,7 @@ Only tag pushes publish downloads. Leave the Actions variable `PUBLISH_SIGNED_MA
 
 Keep the `.p12`, its password, and the app-specific password out of the repository and logs. The signed workflow uses a temporary keychain, signs the binary and `.pkg`, submits the `.zip` and `.pkg` to Apple, and staples the accepted ticket to the `.pkg` before generating both checksums. Missing secrets, signing failures, or notarization failures stop publication; opting in never falls back to the unsigned ZIP.
 
-To try the signed path locally, keep the identities in an unlocked Keychain, set `APPLE_APPLICATION_IDENTITY`, `APPLE_INSTALLER_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD`, and `APPLE_TEAM_ID`, and run `sh scripts/package-release.sh --signed v0.1.0` with the matching tag. Verify the `.pkg.sha256` and `.zip.sha256` in `dist`. Install the `.pkg` only on a disposable Mac or VM for testing and check `command -v gpm` in a new login shell. It registers `/usr/local/bin` without editing shell startup files.
+To try the signed path locally, keep the identities in an unlocked Keychain, set `APPLE_APPLICATION_IDENTITY`, `APPLE_INSTALLER_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD`, and `APPLE_TEAM_ID`, and run `sh scripts/package-release.sh --signed v0.1.0` with the matching tag. Verify both checksums in `dist`. `installer -dominfo -pkg <file>` should list only `CurrentUserHomeDirectory`. On a disposable Mac or VM, confirm the GUI discloses PATH setup and a new login shell finds `~/.local/bin/gpm` without any manual activation. Check `type -a gpm` after sourcing the startup file twice. Verify that only the target account is affected and that the GUI reports failure if it cannot safely update PATH.
 
 ## 8. Extending the tool and troubleshooting
 

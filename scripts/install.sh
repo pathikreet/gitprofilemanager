@@ -55,6 +55,19 @@ bin_dir="$HOME/.local/bin"
 
 [ ! -d "$bin_dir/gpm" ] || fail "Can't install over the directory $bin_dir/gpm."
 
+configure_path=false
+case ":${PATH-}:" in
+    *":$bin_dir:"*) ;;
+    *)
+        if ./gpm add-to-path --help 2>/dev/null | grep -q -- '--yes'; then
+            configure_path=true
+            printf 'This install includes adding %s to your shell PATH if needed.\n' "$bin_dir"
+        else
+            fail "$tag does not support required PATH setup. Add $bin_dir to your shell PATH first or use a newer release."
+        fi
+        ;;
+esac
+
 if ./gpm state --help >/dev/null 2>&1; then
     (cd "$caller" && "$scratch/gpm" state) || fail "No binary was installed."
 else
@@ -83,14 +96,9 @@ else
 fi
 mkdir -p "$bin_dir"
 install -m 755 gpm "$bin_dir/gpm"
-printf 'Installed %s at %s\n' "$reported" "$bin_dir/gpm"
 
-if "$bin_dir/gpm" path --help >/dev/null 2>&1; then
-    (cd "$caller" && "$bin_dir/gpm" path) ||
-        printf '%s\n' 'gpm was installed, but PATH selection did not finish. Run gpm path to try again.' >&2
-else
-    case ":${PATH:-}:" in
-        *":$bin_dir:"*) ;;
-        *) printf 'Add %s to your PATH to run gpm by name.\n' "$bin_dir" ;;
-    esac
+if "$configure_path"; then
+    (cd "$caller" && "$bin_dir/gpm" add-to-path --yes) ||
+        fail "The binary was copied, but required PATH setup failed. Resolve the error and rerun the installer."
 fi
+printf 'Installed %s at %s\n' "$reported" "$bin_dir/gpm"

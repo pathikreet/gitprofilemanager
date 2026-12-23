@@ -127,6 +127,63 @@ fn installed_copies_use_the_same_confirmed_state() -> Result<()> {
 }
 
 #[test]
+fn installer_path_setup_uses_the_login_file_without_a_terminal() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let exe = home.join(".local/bin/gpm");
+    fs::create_dir_all(exe.parent().unwrap())?;
+    fs::copy(env!("CARGO_BIN_EXE_gpm"), &exe)?;
+    let startup = home.join(".bash_login");
+    let original = "# Existing login configuration\n";
+    fs::write(&startup, original)?;
+
+    let installed = command(&exe, &home)
+        .args(["add-to-path", "--yes", "--login-shell", "/bin/bash"])
+        .output()?;
+    assert!(installed.status.success(), "{:?}", installed.stderr);
+    let configured = fs::read_to_string(&startup)?;
+    assert!(configured.starts_with(original));
+    assert!(!home.join(".bash_profile").exists());
+    let active = command(Path::new("/bin/bash"), &home)
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            ". \"$HOME/.bash_login\" && . \"$HOME/.bash_login\" && command -v gpm",
+        ])
+        .output()?;
+    assert!(active.status.success(), "{:?}", active.stderr);
+
+    assert_eq!(
+        String::from_utf8(active.stdout)?.trim(),
+        exe.to_str().unwrap()
+    );
+
+    let reinstall = command(&exe, &home)
+        .args(["add-to-path", "--yes", "--login-shell", "/bin/bash"])
+        .output()?;
+    assert!(reinstall.status.success(), "{:?}", reinstall.stderr);
+    assert_eq!(fs::read_to_string(&startup)?, configured);
+    Ok(())
+}
+
+#[test]
+fn installer_path_setup_reports_an_unsupported_shell_without_editing_files() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let exe = home.join(".local/bin/gpm");
+    fs::create_dir_all(exe.parent().unwrap())?;
+    fs::copy(env!("CARGO_BIN_EXE_gpm"), &exe)?;
+    let result = command(&exe, &home)
+        .args(["add-to-path", "--yes", "--login-shell", "/bin/fish"])
+        .output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8(result.stderr)?.contains("supports zsh and Bash"));
+    assert_eq!(fs::read_dir(&home)?.count(), 1);
+    Ok(())
+}
+
+#[test]
 fn state_selection_never_invents_history_for_an_existing_managed_config() -> Result<()> {
     let sandbox = tempfile::tempdir()?;
     let home = sandbox.path().canonicalize()?;

@@ -39,8 +39,8 @@ trap 'exit 1' HUP INT TERM
 
 umask 022
 payload="$work/payload"
-mkdir -p "$payload/usr/local/bin"
-binary="$payload/usr/local/bin/gpm"
+mkdir "$payload"
+binary="$payload/gpm"
 lipo -create "$root/target/$arm/release/gpm" "$root/target/$intel/release/gpm" -output "$binary"
 
 lipo "$binary" -verify_arch arm64 x86_64 || fail "Expected both arm64 and x86_64 slices."
@@ -71,12 +71,12 @@ fi
 set -- "$archive"
 if "$sign"; then
     package="$release.pkg"
-    mkdir -p "$payload/private/etc/paths.d"
-    printf '%s\n' /usr/local/bin > "$payload/private/etc/paths.d/gpm"
-    chmod 644 "$payload/private/etc/paths.d/gpm"
-    pkgbuild --root "$payload" --identifier org.gitprofilemanager.gpm --version "$version" \
-        --install-location / --ownership recommended "$work/component.pkg"
-    productbuild --sign "$APPLE_INSTALLER_IDENTITY" --package "$work/component.pkg" "$work/$package"
+    pkgbuild --root "$payload" --identifier org.gitprofilemanager.gpm.user --version "$version" \
+        --install-location /.local/bin --ownership recommended \
+        --scripts "$root/scripts/pkg-scripts" "$work/component.pkg"
+    productbuild --distribution "$root/scripts/user-package.xml" --package-path "$work" \
+        --resources "$root/scripts/pkg-resources" \
+        --sign "$APPLE_INSTALLER_IDENTITY" "$work/$package"
 
     for asset in "$package" "$archive"; do
         result="$work/notarization.json"

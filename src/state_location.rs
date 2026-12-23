@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::{
     common::{
         files::{self, Change, Image},
-        paths::{self, PACKAGE_EXECUTABLE, Paths, STATE_MANIFEST},
+        paths::{self, LEGACY_PACKAGE_EXECUTABLE, Paths, STATE_MANIFEST, USER_BIN},
         process, terminal,
     },
     profiles::has_managed_header,
@@ -33,7 +33,7 @@ fn has_manifest(dir: &Path) -> Result<bool> {
 }
 
 fn known_states(home: &Path, exe: &Path, previous: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    let mut candidates = vec![shared(home), home.join(".local/bin/.gitprofilemanager")];
+    let mut candidates = vec![shared(home), home.join(USER_BIN).join(".gitprofilemanager")];
     for bin in std::iter::once(exe)
         .chain(previous.iter().map(PathBuf::as_path))
         .filter_map(|exe| paths::portable_bin(home, exe))
@@ -53,9 +53,10 @@ fn known_states(home: &Path, exe: &Path, previous: &[PathBuf]) -> Result<Vec<Pat
 }
 
 pub fn installed_binaries(home: &Path) -> Result<Vec<PathBuf>> {
+
     let standard = [
-        PathBuf::from(PACKAGE_EXECUTABLE),
-        home.join(".local/bin/gpm"),
+        PathBuf::from(LEGACY_PACKAGE_EXECUTABLE),
+        home.join(USER_BIN).join("gpm"),
     ];
     let mut found = Vec::new();
     for path in process::on_path("gpm").chain(
@@ -108,8 +109,9 @@ fn managed_global(global: &Path) -> Result<bool> {
 }
 
 pub fn default_state(home: &Path, exe: &Path, global: &Path) -> Result<PathBuf> {
+
     ensure!(
-        exe == Path::new(PACKAGE_EXECUTABLE) || paths::portable_bin(home, exe).is_some(),
+        exe == Path::new(LEGACY_PACKAGE_EXECUTABLE) || paths::portable_bin(home, exe).is_some(),
         "Install the gpm package, use a stable, user-owned bin directory, or pass --state-dir."
     );
     if let Some(dir) = selected(home)? {
@@ -231,8 +233,8 @@ mod tests {
         let global = home.join(".gitconfig");
         let legacy = home.join(".local/bin/.gitprofilemanager");
         let executables = [
-            PathBuf::from(PACKAGE_EXECUTABLE),
-            home.join(".local/bin/gpm"),
+            PathBuf::from(LEGACY_PACKAGE_EXECUTABLE),
+            home.join(USER_BIN).join("gpm"),
         ];
         for exe in &executables {
             assert_eq!(default_state(&home, exe, &global)?, shared(&home));

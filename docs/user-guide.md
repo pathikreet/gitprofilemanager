@@ -17,12 +17,15 @@ Paste this command into a macOS zsh, bash, or sh terminal. It downloads [the ins
   /bin/sh "$tmp")
 ```
 
-You can [review the installer](../scripts/install.sh) before running it. To install a specific [published version](https://github.com/pathikreet/gitprofilemanager/releases), add it as an argument before the closing `)`. The installer checks for existing copies and saved state before replacing the binary. Choose which history to reuse if asked. For unattended upgrades, set `GITPROFILEMANAGER_STATE_DIR` to the existing state directory first. After installation, if multiple binaries are found, the installer offers to [choose which one runs on PATH](#choose-which-gpm-runs). Skipping leaves PATH and shell files untouched. Releases that predate state selection can be installed from the shell only when no earlier installation or managed state is detected.
+You can [review the installer](../scripts/install.sh) before running it. To install a specific [published version](https://github.com/pathikreet/gitprofilemanager/releases), add it as an argument before the closing `)`. Choose which history to reuse if asked. For unattended upgrades, set `GITPROFILEMANAGER_STATE_DIR` to the existing state directory first. Running the installer includes [adding `~/.local/bin` to PATH](#add-the-per-user-install-to-path) when it's missing. Older releases without this installer mode require the directory to already be on PATH. Releases that predate state selection also require that no earlier installation or managed state is detected.
 
-After it succeeds, add the directory to `PATH` for the current zsh, bash, or sh terminal if needed:
+If you prefer to set PATH yourself, use this in your current zsh, bash, or sh terminal:
 
 ```sh
-export PATH="$HOME/.local/bin${PATH:+:$PATH}"
+case ":${PATH-}:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) export PATH="$HOME/.local/bin${PATH:+:$PATH}" ;;
+esac
 gpm --version
 ```
 
@@ -33,29 +36,26 @@ For future terminals, see [PATH help](#use-gpm-in-a-terminal-that-is-already-ope
 Only signed releases include a `.pkg`. If the release has no `.pkg`, use the ZIP instructions above.
 
 1. Download `gpm-<tag>-universal-apple-darwin.pkg` from [GitHub Releases](https://github.com/pathikreet/gitprofilemanager/releases).
-2. Double-click the signed installer and follow the prompts. macOS may ask for administrator approval. The installer places `gpm` in `/usr/local/bin` and registers that directory with the macOS login-shell PATH mechanism. It does not edit your personal shell files.
 
-3. Open a new Terminal window and check the installation. The `.pkg` is installed for the machine and does not have your interactive shell's PATH or a reliable target user for profile selection. Run `gpm state` and then `gpm path` as your own user:
+2. Double-click the signed installer. The welcome screen explains that Install includes PATH setup for your zsh or Bash login shell. The package installs `~/.local/bin/gpm` only for your account and doesn't change system PATH settings.
+3. In Terminal, run the following to review state and preview setup. If Terminal was already open, use the full path as shown or [activate the updated PATH](#use-gpm-in-a-terminal-that-is-already-open).
 
 ```sh
 git --version
-gpm --version
-/usr/local/bin/gpm state
-/usr/local/bin/gpm path
-/usr/local/bin/gpm setup --preview
+"$HOME/.local/bin/gpm" --version
+"$HOME/.local/bin/gpm" state
+"$HOME/.local/bin/gpm" setup --preview
 ```
 
-### Choose which `gpm` runs
+### Add the per-user install to PATH
 
-Run `gpm path` from zsh or Bash to review the executables in the standard install locations and on your current PATH. If multiple copies are found, pick one or choose **Skip; leave PATH unchanged**. Picking one adds a private launcher containing only `gpm` to the detected shell's startup file. It does not remove other copies or change which `git` and `gh` run. Follow the displayed `source` command to apply the choice without opening another terminal. Use `type -a gpm` to check the order.
+Both installers use a marked **GitProfileManager: gpm PATH** block that adds `~/.local/bin` only if it is absent when the shell starts. It doesn't reorder existing entries. The shell installer skips the edit if the directory is already on its PATH. The GUI cannot read your running Terminal's PATH, so it ensures the guarded block is in the account's default login startup file without running the file. If you use a custom zsh startup directory, use the shell installer from that zsh session so it can honor the exported `ZDOTDIR`.
 
-The chooser highlights which binary will run. If you prefer a different copy after a shell install, plain `gpm` will not use the freshly installed binary once the PATH choice is active. The warning shows how to run it by full path or switch later. Warning text stays plain when `NO_COLOR` is set or `TERM=dumb`.
-
-Non-interactive installs skip this optional step. To undo the choice later, remove the marked **GitProfileManager: gpm selection** block from the startup file. If the selected binary is removed, that block no longer activates the launcher.
+To repair PATH yourself, run `"$HOME/.local/bin/gpm" add-to-path` from zsh or Bash. When run directly without `--yes`, it still asks before editing and makes no edit without a terminal. Using both official installers replaces the same binary. A separately managed copy, including an older system package at `/usr/local/bin/gpm`, is not automatically removed. `type -a gpm` can still show those copies or entries you added separately.
 
 ### Use `gpm` in a terminal that is already open
 
-For the portable ZIP, run `gpm` using the path where you installed it, for example `"$HOME/.local/bin/gpm" setup`. For the signed `.pkg`, run `/usr/local/bin/gpm setup`.
+For either official installer, run `"$HOME/.local/bin/gpm" setup`. For a manual install, use the path you chose.
 
 Setup prints **PATH help** when `PATH` does not select the running executable. You can reopen it from the **PATH help** branch in the tree. It shows the `export` line to paste into your current shell and where to configure it for future shells. This help only concerns putting `gpm` itself on PATH; [profile-aware `gh`](#profile-aware-gh) has a separate approval prompt.
 
@@ -77,11 +77,14 @@ Download the universal `.zip` and its matching `.sha256` from [GitHub Releases](
 ```sh
 mkdir -p "$HOME/.local/bin" &&
   install -m 755 gpm "$HOME/.local/bin/gpm"
-export PATH="$HOME/.local/bin:$PATH"
+case ":${PATH-}:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) export PATH="$HOME/.local/bin${PATH:+:$PATH}" ;;
+esac
 gpm --version
 ```
 
-The `export` applies to the current shell only. For future shells, follow the [PATH help](#use-gpm-in-a-terminal-that-is-already-open) or use the signed `.pkg` if one is available.
+The `export` applies to the current shell only. For future shells, follow the [PATH help](#use-gpm-in-a-terminal-that-is-already-open). For manual installs in another directory, substitute that directory and manage its PATH entry yourself.
 
 ### Optional: build from source
 
@@ -117,7 +120,7 @@ In the syntax below, brackets mark optional arguments and angle brackets mark va
 | [`uninstall`](#gpm-uninstall) | `gpm uninstall [--preview]` | Remove this installed copy of `gpm`; retain private state and Git data. |
 | [`history`](#gpm-history) | `gpm history` | Show retained revisions and the protected initial baseline. |
 | [State selection](#choose-where-state-lives) | `gpm state [--state-dir <PATH>]` | Find or select the existing state shared by installed copies. |
-| [PATH selection](#choose-which-gpm-runs) | `gpm path` | Choose which installed `gpm` the current shell should find first. |
+| [PATH setup](#add-the-per-user-install-to-path) | `gpm add-to-path` | Offer to add the official per-user install directory without duplicating it. |
 | [`rollback`](#gpm-rollback) | `gpm rollback [<REVISION>] [--preview]` or `gpm rollback --initial [--preview]` | Restore a previous, specific, or initial revision. |
 | [`nuke`](#gpm-nuke) | `gpm nuke [--preview]` | Restore the original Git configuration. Equivalent to `gpm rollback --initial`. |
 | [`recover`](#gpm-recover) | `gpm recover [--preview]` | Inspect or finish an already approved interrupted transaction. |
@@ -310,7 +313,7 @@ gpm uninstall --preview
 gpm uninstall
 ```
 
-Check `command -v gpm` first if you have more than one copy, or invoke the one you want by its full path. The preview lists the paths it would remove. Without `--preview`, the command asks for confirmation. For the `.pkg` install, it removes the executable, the package's PATH registration, and its receipt. This affects all users of that Mac and requires administrator permission. For a portable copy in your user-owned `bin`, only the executable is removed.
+Check `command -v gpm` first if you have more than one copy, or invoke the one you want by its full path. The preview lists the paths it would remove. Without `--preview`, the command asks for confirmation. For a per-user install, only the executable is removed. The older system package at `/usr/local/bin/gpm` is different: its original uninstaller can also remove the system PATH registration and receipt, which affects all users and requires administrator permission.
 
 Uninstall refuses to proceed while your profiles are still managed. Use the same state directory you used for setup, preview `gpm nuke --preview`, and run `gpm nuke` to restore your original Git configuration first. Alternatively, remove each managed profile with [`gpm remove`](#gpm-remove). On a shared Mac, have other users detach their profiles before removing the system package. Finish any interrupted transaction with [`gpm recover`](#gpm-recover) first.
 
@@ -362,7 +365,7 @@ If a managed file was edited outside `gpm` and the change conflicts with recover
 
 | Symptom | What to check |
 | --- | --- |
-| `gpm` isn't found | After installing the `.pkg`, open a new Terminal window or try `/usr/local/bin/gpm --version`. For a portable binary, check that its directory is on `PATH`. |
+| `gpm` isn't found | Try `"$HOME/.local/bin/gpm" --version`, then [check the PATH setting](#add-the-per-user-install-to-path). For a manual install, use the actual path you selected. |
 | Setup needs a state directory | Supply `--state-dir` or `GITPROFILEMANAGER_STATE_DIR` if you are running from a build directory or another location with no default. Use a private path you own. |
 | The setup tree won't open | Run it in an interactive terminal. Use `gpm setup --preview` if you only need read-only inspection. |
 | Review says a directory or reconciliation step is missing | Finish or discard the incomplete profile branch. If you selected work-only scope, make sure your draft contains a complete `work` profile or choose global scope. |

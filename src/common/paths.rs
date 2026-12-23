@@ -8,7 +8,8 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::files::require_regular_ancestors;
 
-pub const PACKAGE_EXECUTABLE: &str = "/usr/local/bin/gpm";
+pub const USER_BIN: &str = ".local/bin";
+pub const LEGACY_PACKAGE_EXECUTABLE: &str = "/usr/local/bin/gpm";
 pub const STATE_MANIFEST: &str = "manifest.json";
 
 pub struct Paths {
@@ -19,7 +20,6 @@ pub struct Paths {
 }
 
 impl Paths {
-
     pub fn resolve(state: Option<&Path>) -> Result<Self> {
         let home = home_dir()?;
         let cwd = env::current_dir()?.canonicalize()?;

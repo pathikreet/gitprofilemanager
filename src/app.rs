@@ -139,7 +139,7 @@ pub fn run(paths: &Paths, operation: Operation) -> Result<()> {
         }
         Operation::Clone { url, destination } => clone(paths, &store, &url, &destination),
 
-        Operation::State | Operation::Path => {
+        Operation::State | Operation::AddToPath { .. } => {
             unreachable!("Install choices are dispatched before state resolution")
         }
 
@@ -717,4 +717,3 @@ fn remove(paths: &Paths, store: Store, name: &str, preview: bool) -> Result<()> 
     commit(paths, store, plan)?;
     repositories::trash_approved(&cleanup)
 }
-
