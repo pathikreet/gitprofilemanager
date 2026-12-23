@@ -955,8 +955,9 @@ fn edit_accounts(accounts: &mut BTreeMap<String, Account>) -> Result<()> {
             .get(&host)
             .map(|account| account.user.as_str())
             .unwrap_or_default();
+
         let user = terminal::required_input(
-            "Provider account name (not a password or token)",
+            "Provider account name (login identity)",
             previous,
             |user| profiles::validated_value(user, "provider account name"),
         )?;
