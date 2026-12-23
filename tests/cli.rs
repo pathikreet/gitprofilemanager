@@ -48,7 +48,7 @@ fn invoke(exe: &Path, home: &Path, args: &[&str]) -> Result<Output> {
 }
 
 fn write_history(home: &Path, dir: &Path, revision: u64) -> Result<Vec<u8>> {
-    let mut manifest = serde_json::json!({
+    let manifest = serde_json::json!({
         "schema": 1,
         "global": home.join(".gitconfig"),
         "baseline": {},
@@ -56,6 +56,10 @@ fn write_history(home: &Path, dir: &Path, revision: u64) -> Result<Vec<u8>> {
         "pending": null,
         "ledger": {"total_bytes": 0, "revisions": {}},
     });
+    write_manifest(dir, manifest)
+}
+
+fn write_manifest(dir: &Path, mut manifest: serde_json::Value) -> Result<Vec<u8>> {
     let bytes = loop {
         let bytes = serde_json::to_vec(&manifest)?;
         if manifest["ledger"]["total_bytes"] == bytes.len() {
@@ -497,5 +501,110 @@ fn check_reads_https_context_without_printing_credentials() -> Result<()> {
     assert!(text.contains("Matching nonempty credential helper setting: yes"));
     assert!(!text.contains("unmanaged-user-value"));
     assert!(!text.contains("private-helper-value"));
+    Ok(())
+}
+
+#[test]
+fn check_distinguishes_adopted_origin_other_accounts_and_gh_login_scope() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let work = home.join("work");
+    let personal = home.join("personal");
+    let global = home.join(".gitconfig");
+    let adopted = home.join(".gitconfig-work");
+    let global_config = "[includeIf \"gitdir:~/work/\"]\n\tpath = .gitconfig-work\n";
+    let adopted_config = "[user]\n\tname = Existing Author\n\temail = work@example.test\n\
+        [credential \"https://github.example\"]\n\thelper = !existing-helper\n";
+    fs::write(&global, global_config)?;
+    fs::write(&adopted, adopted_config)?;
+    for (root, host) in [(&work, "github.example"), (&personal, "github.com")] {
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo)?;
+        let url = format!("https://{host}/org/repo.git");
+        for args in [&["init", "-q"][..], &["remote", "add", "origin", &url]] {
+            let output = command(Path::new("/usr/bin/git"), &home)
+                .current_dir(&repo)
+                .args(args)
+                .output()?;
+            assert!(output.status.success(), "{:?}", output.stderr);
+        }
+    }
+
+    let route = |account| {
+        serde_json::json!({
+            "name": "Fixture Author",
+            "email": "author@example.test",
+            "accounts": {"github.com": {"user": account, "method": "gh"}},
+        })
+    };
+    let state = home.join("state");
+    let manifest = write_manifest(
+        &state,
+        serde_json::json!({
+            "schema": 1,
+            "global": global,
+            "baseline": {},
+            "revisions": [{
+                "id": 1,
+                "profiles": {
+                    "entries": {
+                        "work": {"routes": {(work.to_str().unwrap()): route("work-login")}},
+                        "personal": {
+                            "routes": {(personal.to_str().unwrap()): route("personal-login")},
+                            "gh_isolated": true,
+                        },
+                    },
+                    "adopted": {(work.to_str().unwrap()): {
+                        "file": adopted,
+                        "key": "includeif.gitdir:~/work/.path",
+                        "value": ".gitconfig-work",
+                        "author_name": "Existing Author",
+                        "author_email": "work@example.test",
+                        "in_place": true,
+                    }},
+                },
+                "files": {},
+            }],
+            "pending": null,
+            "ledger": {"total_bytes": 0, "revisions": {}},
+        }),
+    )?;
+
+    let check = |directory| {
+        command(Path::new(env!("CARGO_BIN_EXE_gpm")), &home)
+            .current_dir(directory)
+            .arg("--state-dir")
+            .arg(&state)
+            .args(["check", "."])
+            .output()
+    };
+    let result = check(work.join("repo"))?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = String::from_utf8(result.stdout)?;
+    assert!(output.contains("Profile GitHub CLI (gh): global config (no separate login)."));
+    assert!(output.contains("Origin HTTPS credentials for github.example: existing Git settings"));
+    assert!(output.contains("Matching nonempty credential helper setting: yes"));
+    assert!(output.contains(
+        "Configured HTTPS accounts for other hosts (not used by origin):\n  github.com: work-login"
+    ));
+    assert!(!output.contains("Configured HTTPS account for github.com"));
+
+    let result = check(personal.join("repo"))?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = String::from_utf8(result.stdout)?;
+    assert!(output.contains("Profile GitHub CLI (gh): separate login configured"));
+    assert!(output.contains("Configured HTTPS account for github.com: personal-login"));
+    assert!(!output.contains("Configured HTTPS accounts for other hosts"));
+    assert_eq!(fs::read_to_string(global)?, global_config);
+    assert_eq!(fs::read_to_string(adopted)?, adopted_config);
+    assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
     Ok(())
 }

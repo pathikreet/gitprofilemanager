@@ -533,8 +533,19 @@ fn check_repository(
     profiles: &Profiles,
     network: bool,
 ) -> Result<()> {
-    match profiles.matching(gitdir) {
-        Some((name, root, _)) => println!("Profile: {name} ({})", root.display()),
+    let routes = profiles.matching_routes(gitdir);
+    match routes.last() {
+        Some(&(name, root, _)) => {
+            println!("Profile: {name} ({})", root.display());
+
+            if profiles.entries[name].gh_isolated {
+                println!(
+                    "Profile GitHub CLI (gh): separate login configured (requires the GPM launcher)."
+                );
+            } else {
+                println!("Profile GitHub CLI (gh): global config (no separate login).");
+            }
+        }
         None => println!("Profile: unmanaged"),
     }
     for key in ["user.name", "user.email"] {
@@ -559,12 +570,17 @@ fn check_repository(
             return Ok(());
         }
     };
-    let routes = profiles.matching_routes(gitdir);
 
-    let selected = routes
-        .iter()
-        .rev()
-        .find_map(|(name, _, route)| route.accounts.get(host).map(|account| (*name, account)));
+    let mut accounts = BTreeMap::new();
+    for &(name, _, route) in &routes {
+        accounts.extend(
+            route
+                .accounts
+                .iter()
+                .map(|(host, account)| (host.as_str(), (name, account))),
+        );
+    }
+    let selected = accounts.remove(host);
     let account = selected.map(|(_, account)| account);
     if let Some(account) = account {
         println!(
@@ -579,7 +595,7 @@ fn check_repository(
     {
 
         println!(
-            "This adopted profile retains its Git settings; no account was enrolled for {host}."
+            "Origin HTTPS credentials for {host}: existing Git settings (kept as-is by adoption; no GPM account enrolled for this host)."
         );
     } else {
         println!("Origin host {host} has no managed credential route.");
@@ -609,6 +625,13 @@ fn check_repository(
             "no"
         }
     );
+
+    if !accounts.is_empty() {
+        println!("Configured HTTPS accounts for other hosts (not used by origin):");
+        for (host, (_, account)) in accounts {
+            println!("  {host}: {} ({})", account.user, account.method.label());
+        }
+    }
     if network {
 
         if let Some((name, account)) = selected.filter(|(_, account)| account.method == Method::Gh)

@@ -1,12 +1,150 @@
-# gpm Manual
+# gpm User Guide
+
+Set up Git profiles by directory, then keep using ordinary `git` and `gh` on macOS. A profile can have multiple directories, author identities, and provider accounts.
+
+**Jump to:** [Install or upgrade](#install-or-upgrade) · [Set up a profile](#set-up-a-profile) · [Use Git](#use-git) · [Separate work and personal `gh`](#profile-aware-gh) · [Change or remove a profile](#change-or-remove-a-profile) · [Recover or undo](#recover-or-undo) · [Uninstall](#gpm-uninstall) · [Full reference](#full-reference)
+
+For all commands, options, and edge cases, expand the relevant section in the [full reference](#full-reference) below or run `gpm <command> --help`. Replace example paths, hosts, and logins with yours.
+
+## Install or upgrade
+
+### Install from the terminal
+
+1. On an Apple Silicon or Intel Mac with Git installed, run the command below. It runs the [installer](../scripts/install.sh) only after download succeeds. The installer verifies the release ZIP checksum and installs to `~/.local/bin/gpm`; no administrator access, Rust, or Homebrew is required.
+
+   ```sh
+   (tmp=$(mktemp) && trap 'rm -f -- "$tmp"' EXIT &&
+     curl -fsSL --proto '=https' --proto-redir '=https' -o "$tmp" \
+       https://raw.githubusercontent.com/pathikreet/gitprofilemanager/main/scripts/install.sh &&
+     /bin/sh "$tmp")
+   ```
+
+2. Open a new terminal and run `command -v gpm` and `gpm --version`. If `gpm` isn't found, run `"$HOME/.local/bin/gpm" add-to-path`, approve the change, and reopen the terminal. If an old copy wins, use the new binary by full path.
+3. Run `gpm setup --preview` before changing anything.
+
+**Upgrade:** Rerun the same installer. Reuse your existing history when prompted, then run `gpm history` to confirm your revisions are still there. The installer updates managed helper paths when switching from an old installation. For a manually moved binary or conflicting edits, see [installation migration](#state-and-installation-migration).
+
+**Download blocked or timed out?** If the release files are reachable in your browser, [verify and install the ZIP manually](#optional-install-the-zip-manually). The default ZIP is not Developer ID-signed or notarized. If macOS blocks it, use a [signed `.pkg` when available](#optional-install-the-signed-pkg) or [build from source](#optional-build-from-source).
+
+### Choose where state lives
+
+Run `gpm state` to find or select an existing history. The default is `~/Library/Application Support/GitProfileManager`. For a known custom location, use `gpm state --state-dir "/path/to/original/state"`. Do not initialize a second history against the same managed Git config. Keep the state directory private and retain it across upgrades and uninstall. See [state selection and overrides](#state-and-installation-migration).
+
+## Set up a profile
+
+1. Run `gpm setup --preview`, then `gpm setup` in an interactive terminal. Setup starts with `work`; for work-only, don't add another profile. Use **Add profile** for personal or custom profiles, or start with `gpm setup --profile personal`.
+2. If prompted to **Reconcile Git configuration** and you have existing directory rules, choose **Keep original config and its includeIf rules in the global file (recommended)**. To register an existing rule without re-entering its identity, use [Adopt an existing profile](#adopt-an-existing-profile) below.
+3. Open **Profile: work → Add or register a directory** and enter its root, such as `~/Projects/Company`. No folder is preselected and no repositories are moved. Use separate roots for separate profiles; nested roots in the same profile can override identity or a host's account.
+4. Open **Git author identity** and choose the name and email that will appear on your **commits**. To select a login for **HTTPS Git**, open **Provider accounts → Add provider account** for each host. Enter just the hostname (no `https://`) and put your username in **Provider account name (login identity)**, never a password or token.
+5. Choose **Save directory to draft → Review all profiles and apply** and approve the plan. Drafts alone don't change config. Run `gpm list` to confirm the new roots, identities, and enrolled hosts.
+
+**Which credential method?** For GitHub, choose **GitHub CLI / Keychain**; setup can offer to install `gh` via Homebrew and guide you through sign-in. Decline any `gh` prompt to configure Git for you. For other HTTPS providers, choose an already-installed Git Credential Manager or a compatible macOS Keychain helper. Skip enrollment to keep existing authentication, including SSH. See the [setup and credential reference](#setup-and-credential-reference).
+
+### Adopt an existing profile
+
+1. Run `gpm setup --preview` to see what can be adopted. In `gpm setup`, choose **Adopt existing Git profiles** and select the directory rule.
+2. Choose **Leave the original file untouched** for a separate override file, or **Manage the original file in place** if you want `gpm` to append settings to an eligible source. For an already adopted profile, use **Take ownership of …** in that profile's branch.
+
+3. Apply and verify with `gpm list` and `gpm check` in an actual checkout. Adoption and ownership do **not** enroll provider accounts. For example, an adopted GHES checkout can keep its existing Git settings while `check` lists an enrolled GitHub.com account separately. Add a host under **Provider accounts** only if you want `gpm` to manage it.
+
+See the [setup and credential reference](#setup-and-credential-reference) for adoption eligibility and restore behavior.
+
+## Use Git
+
+1. For a first private HTTPS clone using a managed account, use `gpm clone`. The destination must be under a registered root with an enrolled account for the URL's host. Use a URL without embedded credentials.
+
+   ```sh
+   gpm clone https://github.com/example-org/example-repo.git "$HOME/Projects/Company/example-repo"
+   ```
+
+2. From the checkout, run `gpm check .`. Verify the selected profile, effective author name and email, and the HTTPS routing for `origin`. Run it in the checkout, **not** just the profile root. Use the config origin to diagnose an override or unexpected selection in a linked worktree.
+3. Keep using `git status`, `git commit`, `git pull`, and `git push`. If HTTPS fails, run `gpm check . --network` to check read access and, where applicable, the configured GitHub Keychain account. Read access by itself doesn't prove which account was used, especially on a public repo.
+
+Git author identity, Git HTTPS login, and the active `gh` account are separate. A managed GitHub HTTPS route pins Git to the configured host and login; the next procedure controls which account ordinary `gh` commands see.
+
+## Profile-aware `gh`
+
+### Keep work global and sign in separately for personal
+
+Use this when work has GitHub Enterprise Server and GitHub Enterprise Cloud logins and personal uses a different login on the same Cloud host. Keep both work logins in global `gh`; isolate only `personal`.
+
+1. Start setup from zsh:
+
+   ```zsh
+   source <(gpm setup-shell)
+   ```
+
+   For Bash, use `source /dev/fd/3 3<<<"$(gpm setup-shell)"`. If you already ran plain `gpm setup`, follow its **ACTION REQUIRED** `source` instruction after approving the launcher.
+
+2. Choose **Reconcile GitHub CLI configuration → Use a separate GitHub CLI login for a profile → personal**. Choose **Review all profiles and apply**, then approve the separate shell launcher prompt. Adding an account under **Provider accounts** does not do this.
+3. Run `type -a gh` in the same terminal. The `gitprofilemanager-gh-bin/gh` launcher must be first. **Don't sign in until it is**; if the real binary or an alias wins, the command can bypass the profile. If you declined launcher activation, rerun setup and review/apply again, even if the profile settings are already saved.
+4. If personal is already active globally, switch global `gh` back to work. Use the **real** binary's path from `type -a gh`, not the launcher. Set the example values below to your real binary, Cloud hostname, and work login:
+
+   ```sh
+   real_gh=/opt/homebrew/bin/gh
+   ghec_host=github.com
+   work_login=your-work-login
+   "$real_gh" auth switch --hostname "$ghec_host" --user "$work_login"
+   ```
+
+   No logout is needed to switch. If you want to remove the global personal login, use `"$real_gh" auth logout --hostname "$ghec_host" --user "$personal_login"` **before** the next step, after setting `personal_login` to your personal username. If the same login already exists in the isolated profile, don't log out globally without planning to sign in again: both configs can use the same Keychain entry.
+
+5. From your registered personal directory, sign in without letting `gh` change Git's credential settings. Set the hostname even if you skipped step 4. Use Keychain; don't opt into insecure storage.
+
+   ```sh
+   ghec_host=github.com
+   cd "$HOME/Projects/Personal" &&
+     gh auth login --hostname "$ghec_host" --git-protocol https
+   ```
+
+6. In the same terminal, run `gh auth status --hostname "$ghec_host"` from each registered directory. Expect **work** active in work and **personal** active in personal. Once verified, use ordinary `gh` commands; changing directories selects the config without switching a shared account.
+
+**Still seeing the same account?** Recheck `type -a gh`, confirm the folder with `gpm list`, and confirm both the separate-login choice and launcher approval. Until personal has a local login it falls back to global for `gh auth status`; `gh auth login` is routed locally for the first sign-in. After any local login, that profile uses its own config for **all** hosts. If the launcher reports a token override, unset the named variable in that shell before retrying.
+
+See the [Git and GitHub CLI reference](#git-and-github-cli-reference) for moving a global config, startup file behavior, and disabling the launcher.
+
+## Change or remove a profile
+
+- **Edit an author, account, or root:** Run `gpm setup --profile work` (substitute the name). Open the directory branch, save the draft, and review/apply. Recheck the checkout with `gpm check .`.
+- **Reconcile external edits:** If `gpm` reports **Drift Detected**, run `gpm setup --preview`. Review the affected scope in setup and choose **Keep as-is** or **Move to profile** where offered. Apply, then retry the original operation. Don't overwrite a file the preview flags for manual review.
+- **Migrate old profile files:** Run `gpm setup --migrate --preview`, then `gpm setup --migrate` to approve the change using the original state. See the [setup and credential reference](#setup-and-credential-reference) for migration and drift handling.
+- **Remove a profile:** Run `gpm remove work --preview`, then `gpm remove work` and approve. **Keep repositories and credentials** unless you deliberately want to clean up repos. Optional repository cleanup needs exact paths, safety checks, and two confirmations, including typing `TRASH work`. Eligible repos go to macOS Trash. See the [removal and recovery reference](#removal-and-recovery-reference) for eligibility checks.
+
+## Recover or undo
+
+| What you need | Preview or inspect | Apply after review |
+| --- | --- | --- |
+| Finish a previously approved interrupted change | `gpm recover --preview` | `gpm recover` |
+| Restore the previous retained revision | `gpm rollback --preview` | `gpm rollback` |
+| Restore a specific revision | `gpm history`, then `gpm rollback 2 --preview` | `gpm rollback 2` (replace `2` with the chosen revision) |
+| Restore Git config from before `gpm` | `gpm nuke --preview` | `gpm nuke` (same as `gpm rollback --initial`) |
+
+Recover a pending transaction before rolling back. If a command reports conflicting edits, inspect the reported path; don't delete state to clear a conflict. Rollback restores Git configuration, not `gh` logins, shell startup edits, or repos moved to Trash. See the [removal and recovery reference](#removal-and-recovery-reference).
+
+## `gpm uninstall`
+
+1. Use the same state as setup. Preview with `gpm nuke --preview` and run `gpm nuke` to restore the original Git config, or remove each managed profile. Uninstall refuses while profiles are still managed.
+2. Run `command -v gpm` to confirm which copy you're removing. Run `gpm uninstall --preview`, then `gpm uninstall` and approve. If you installed with Cargo, detach profiles first and use `cargo uninstall gitprofilemanager` instead.
+3. If you enabled profile-aware `gh`, remove only the marked **GitProfileManager: gh launcher** block from the startup file and open a new terminal. Uninstall keeps state, Git config, repos, credentials, and shell startup files. Keep any PATH entry shared by other tools.
+
+For older system packages, see the [removal and recovery reference](#removal-and-recovery-reference). For other symptoms, see [troubleshooting](#troubleshooting).
+
+## Full reference
+
+Expand the relevant section for complete options, alternative workflows, and safeguards.
 
 `gpm` lets you use work, personal, and custom Git profiles on an Apple Silicon or Intel Mac. Set up directory rules once, then keep using ordinary `git` and `gh` commands.
 
-## Install steps
+### Installation reference
+
+<details>
+<summary>Terminal installer and supported Macs</summary>
+
+#### Install steps
 
 The universal macOS ZIP works natively on Apple Silicon (`arm64`) and Intel (`x86_64`), not Linux. You need Git, but not Rust, Cargo, or Homebrew. The default ZIP contains a binary that is not Apple Developer ID-signed or notarized. If macOS blocks it, use a signed release when available or [build from source](#optional-build-from-source).
 
-### Install from the terminal
+##### Terminal installation details
 
 Paste this command into a macOS zsh, bash, or sh terminal. It downloads [the installer](../scripts/install.sh) to a temporary file and runs it only after the download succeeds. The installer verifies the latest release ZIP against its SHA-256 checksum **before** extracting it and installs `gpm` in `~/.local/bin` without administrator access.
 
@@ -31,7 +169,12 @@ gpm --version
 
 For future terminals, see [PATH help](#use-gpm-in-a-terminal-that-is-already-open).
 
+</details>
+
 ### Optional: install the signed `.pkg`
+
+<details>
+<summary>Signed installer steps</summary>
 
 Only signed releases include a `.pkg`. If the release has no `.pkg`, use the ZIP instructions above.
 
@@ -47,19 +190,26 @@ git --version
 "$HOME/.local/bin/gpm" setup --preview
 ```
 
-### Add the per-user install to PATH
+</details>
+
+### PATH and download verification
+
+<details>
+<summary>Repair PATH, activate an open shell, or verify a download</summary>
+
+##### Add the per-user install to PATH
 
 Both installers use a marked **GitProfileManager: gpm PATH** block that adds `~/.local/bin` only if it is absent when the shell starts. It doesn't reorder existing entries. The shell installer skips the edit if the directory is already on its PATH. The GUI cannot read your running Terminal's PATH, so it ensures the guarded block is in the account's default login startup file without running the file. If you use a custom zsh startup directory, use the shell installer from that zsh session so it can honor the exported `ZDOTDIR`.
 
 To repair PATH yourself, run `"$HOME/.local/bin/gpm" add-to-path` from zsh or Bash. When run directly without `--yes`, it still asks before editing and makes no edit without a terminal. Using both official installers replaces the same binary. A separately managed copy, including an older system package at `/usr/local/bin/gpm`, is not automatically removed. `type -a gpm` can still show those copies or entries you added separately.
 
-### Use `gpm` in a terminal that is already open
+##### Use `gpm` in a terminal that is already open
 
 For either official installer, run `"$HOME/.local/bin/gpm" setup`. For a manual install, use the path you chose.
 
 Setup prints **PATH help** when `PATH` does not select the running executable. You can reopen it from the **PATH help** branch in the tree. It shows the `export` line to paste into your current shell and where to configure it for future shells. This help only concerns putting `gpm` itself on PATH; [profile-aware `gh`](#profile-aware-gh) has a separate approval prompt.
 
-### Optional: verify either download
+##### Optional: verify either download
 
 Download the matching `.sha256` file beside the `.pkg` or `.zip`. Run the check for the file you downloaded, replacing `v0.1.0` with its version:
 
@@ -70,7 +220,12 @@ shasum -a 256 -c gpm-v0.1.0-universal-apple-darwin.zip.sha256
 
 If verification fails, stop and re-download both files from the same release. A checksum checks the downloaded bytes; it does not replace macOS signature and notarization checks.
 
+</details>
+
 ### Optional: install the ZIP manually
+
+<details>
+<summary>Manual ZIP installation steps</summary>
 
 Download the universal `.zip` and its matching `.sha256` from [GitHub Releases](https://github.com/pathikreet/gitprofilemanager/releases), verify the checksum, and extract the ZIP. Put `gpm` in an existing user-owned `bin` directory on `PATH`. If you don't have one, run the following from the directory containing the extracted `gpm`:
 
@@ -86,11 +241,23 @@ gpm --version
 
 The `export` applies to the current shell only. For future shells, follow the [PATH help](#use-gpm-in-a-terminal-that-is-already-open). For manual installs in another directory, substitute that directory and manage its PATH entry yourself.
 
+</details>
+
 ### Optional: build from source
+
+<details>
+<summary>Source installation steps</summary>
 
 Use a native Rust toolchain and run `cargo install --path . --locked` from the source directory. Homebrew's `rust` formula includes Cargo; `rustup` is optional. Add the actual Cargo install `bin` directory to `PATH` if needed. This is a fallback if a prebuilt release isn't available for your Mac.
 
-### Choose where state lives
+</details>
+
+### State and installation migration
+
+<details>
+<summary>State discovery, overrides, and moving managed helpers</summary>
+
+##### State directory details
 
 New `.pkg` and portable installations share `~/Library/Application Support/GitProfileManager` as the default per-user state directory. The sole history in that location is reused automatically. If saved state is found outside the default or more than one history is found, select one before migrating. The shell installer offers the choice before installing. The `.pkg` uses a previously saved choice or the unambiguous default; use the shell installer if you need to choose a history during install.
 
@@ -98,7 +265,7 @@ New `.pkg` and portable installations share `~/Library/Application Support/GitPr
 
 For commands other than `gpm state`, `--state-dir` and `GITPROFILEMANAGER_STATE_DIR` temporarily override the saved selection without changing it. When running from a build directory, still provide an explicit state directory. Changing state locations does not migrate profiles. Do not initialize a second state directory against the same managed global Git config. An existing state directory must have permissions `0700`.
 
-### Switch from an older installation
+##### Switch from an older installation
 
 When a selected history still points to another binary, both installers update its generated GitHub credential helpers and any managed `gh` launcher to use the new copy. The shell installer prints the changes; the `.pkg` discloses them on the welcome screen and records details in the Installer log. This preserves your existing profile names, accounts, Git settings, and rollback history. It doesn't edit borrowed or unmanaged Git config, delete the prior binary, or merge histories. A rollback to an earlier managed revision keeps its helpers pointed at the copy running the rollback.
 
@@ -111,7 +278,12 @@ For an already installed copy or a manual move to a stable, user-owned `bin` dir
 
 If migration reports conflicting Git edits, review `gpm setup --preview` using the previous installation before retrying instead of overwriting them. Use the new binary for profile management even if an older copy is still earlier on `PATH`.
 
-## Command reference
+</details>
+
+### Command reference
+
+<details>
+<summary>Complete command syntax and help flags</summary>
 
 ```text
 gpm [--state-dir <PATH>] <COMMAND>
@@ -138,7 +310,7 @@ In the syntax below, brackets mark optional arguments and angle brackets mark va
 | [`recover`](#gpm-recover) | `gpm recover [--preview]` | Inspect or finish an already approved interrupted transaction. |
 | [`help`](#help-version-and-state) | `gpm help [<COMMAND>]` | Print general or command-specific help. |
 
-### Help, version, and state
+##### Help, version, and state
 
 ```sh
 gpm -h
@@ -151,7 +323,14 @@ gpm -v
 - `--version` and `-v` print the installed version at the top level. The older `-V` spelling still works.
 - `--state-dir <PATH>` overrides `GITPROFILEMANAGER_STATE_DIR` for one invocation. It can go before or after a command, for example `gpm --state-dir "$HOME/.local/state/gitprofilemanager" list`. See [where state lives](#choose-where-state-lives) before changing this setting.
 
-## Understand what a profile controls
+</details>
+
+### Setup and credential reference
+
+<details>
+<summary>Directory layouts, adoption, credential methods, and drift</summary>
+
+#### Understand what a profile controls
 
 A profile can have one or more directory routes. Each route supplies a **Git author identity** (the name and email recorded in new commits) and can select **provider accounts** (the logins used for HTTPS Git operations). They are independent: changing your commit email does not change who can push.
 
@@ -164,7 +343,7 @@ A profile can have one or more directory routes. Each route supplies a **Git aut
 
 You can register an existing directory without moving its repositories. Overlapping roots must belong to the same profile. Git selects these rules from the repository's **Git directory**, not just the current shell directory. For linked worktrees and nonstandard checkout layouts, use `gpm check` to verify the result rather than assuming it follows the checkout's visible path.
 
-## `gpm setup`
+#### `gpm setup`
 
 ```sh
 gpm setup --preview
@@ -174,7 +353,7 @@ gpm setup --profile personal
 
 Use `--preview` to inspect existing Git configuration without opening the wizard or writing state. Run `gpm setup` in an interactive terminal to start with `work`; it does not automatically add `personal`. Use `--profile personal` to open the setup tree with `personal` instead. To edit an existing profile, pass its name and open its existing directory branch.
 
-### Walk through the setup tree
+##### Walk through the setup tree
 
 Use the arrow keys to select a branch and Enter to open it.
 
@@ -182,7 +361,8 @@ Use the arrow keys to select a branch and Enter to open it.
 2. Open **Profile: work** and select **Add or register a directory**. Type the existing or new path you want to use. No folder is preselected: `~/work` and `~/personal` are examples only. Leave the field blank to go back. Setup creates missing directories only after approval and won't move any repositories.
 
 3. For the first directory, open **Git author identity** and enter the name and email for commits. Setup can offer your current global identity as a starting point. When adding another directory, setup displays the profile's existing identities and lets you reuse one or **Create a new named identity**. Custom identity names must be unique within that profile and use 1-48 lowercase ASCII letters, digits, hyphens, or underscores.
-4. Open **Provider accounts** if you want `gpm` to configure HTTPS account selection. Choose **Add provider account**, enter the hostname and login name, and choose a credential method. Add each host separately. Skip this step if you want to leave the existing credential setup alone. Do not enter a password or token in the account name field.
+
+4. Open **Provider accounts** if you want `gpm` to configure HTTPS account selection. Choose **Add provider account**, enter the hostname, and choose a credential method. For **Provider account name (login identity)**, enter your username on that host, not a password or token. Add each host separately. Skip this step if you want to leave the existing credential setup alone.
 5. Choose **Save directory to draft**. You can add another directory or go back to the setup tree and choose **Add profile**. Profile names use lowercase ASCII letters, digits, hyphens, or underscores, up to 48 characters.
 
 6. Open **Reconcile GitHub CLI configuration** if you want to [move or set up a separate login](#profile-aware-gh). The default keeps the global config as-is.
@@ -190,7 +370,7 @@ Use the arrow keys to select a branch and Enter to open it.
 
 For example, to set up work and personal together, enter `~/Projects/Company` for `work`, return to **Setup tree**, choose **Add profile**, and enter `~/Projects/Side Projects` for `personal`. Review once, then run `gpm list` to see both profiles and the paths you chose. If all you need is work, don't add a second profile.
 
-### Profile config files
+##### Profile config files
 
 With the default global entry point, the primary identity uses `~/.gitconfig-<profileName>`. An alternative named `consulting` uses `~/.gitconfig-<profileName>.consulting`. Multiple directory `includeIf` rules can point to the same file. Distinct hosts with compatible accounts share that file, and the review shows those shared accounts for every affected directory. Different accounts or helpers for the same host remain in separate `.route.<index>` files so directory-specific selection still works.
 
@@ -205,7 +385,7 @@ Use your original state directory. Preview shows shared accounts and proposed fi
 
 To edit a profile later, run `gpm setup --profile work` (replace `work` with the profile name). Open the directory branch to change **Git author identity**, or select an existing host in **Provider accounts** to edit or remove that credential route. To add a subroot, choose **Add or register a directory** in the same profile. Save the draft and review before applying.
 
-### Adopt an existing directory profile
+##### Adopt an existing directory profile
 
 Run `gpm setup --preview` to see whether Git has adoptable rules. You can run it outside the directories those rules match. Then run `gpm setup --profile personal` (or omit `--profile` to start with `work`) and open **Adopt existing Git profiles**. Select each directory you want to adopt. For example, a rule pointing to `~/.gitconfig-work` is offered as `work` even when you started setup for `personal`.
 
@@ -219,20 +399,20 @@ For a previously adopted profile, run `gpm setup`, open **Profile: work → Take
 
 Removing the profile or rolling back to a revision before `gpm` owned the file restores its original contents and permissions. Removing the last managed profile or rolling back to the initial state also restores the original global Git config, including its manual rules. `gpm` stops rather than overwriting external edits to the adopted file.
 
-### Choose an HTTPS credential method
+##### Choose an HTTPS credential method
 
 | Method | When to choose it | What to expect |
 | --- | --- | --- |
 | **GitHub CLI / Keychain** | GitHub.com or GitHub Enterprise Server with a supported `gh` login. | `gpm` reuses `gh` or offers to install it through Homebrew after approval. If login is missing, follow the guided `gh` sign-in and let `gpm` recheck that the intended account is backed by Keychain. Decline any `gh` prompt to modify Git credential configuration: `gpm` will apply the approved Git settings itself. |
 | **Git Credential Manager** | A supported provider where you already have Git Credential Manager installed and want its authentication flow. | The provider and helper handle login and OAuth where supported. `gpm` configures the Git route; it does not install Git Credential Manager or implement OAuth. |
-| **macOS Keychain** | A provider that supports a Git HTTPS token and a compatible `osxkeychain` helper. | Follow the provider's token requirements. Use Git's credential flow, not the `gpm` account name field, when a token is needed. |
+| **macOS Keychain** | A provider that supports a Git HTTPS token and a compatible `osxkeychain` helper. | Follow the provider's token requirements. Use Git's credential flow, not the provider account name field, when a token is needed. |
 | **No managed account for this host** | You already have a compatible credential setup and don't want `gpm` to replace it. | Leave this host unconfigured in **Provider accounts**. Your normal Git configuration still controls authentication. |
 
 Enter hostnames such as `github.com`, `github.example.com`, or `bitbucket.org` without an `https://` prefix in the **Provider hostname** field. Provider support and OAuth availability depend on the host and helper; choosing a hostname doesn't create a login.
 
 **Git vs. `gh`:** For managed GitHub credentials, `gpm` pins Git HTTPS requests to the configured host and username. GitHub CLI selects its own active account within the chosen configuration. The launcher selects that configuration for ordinary `gh` commands based on your current directory.
 
-### Reconcile changes made outside `gpm`
+##### Reconcile changes made outside `gpm`
 
 `git config`, `gh auth setup-git`, and `gh auth login` (when you let it configure Git) can edit files that `gpm` tracks. Before updating configuration or cloning, `gpm` stops and offers reconciliation. Read-only commands such as `gpm list` and `gpm check` point you to `gpm setup --preview` to see the choices. Apply and approve reconciliation first, then rerun the original command. Applying does not enroll credentials again, and changes only to `gh`'s login state are not Git config drift.
 
@@ -245,7 +425,14 @@ The preview shows choices without printing values or writing files. Safe new dir
 
 Existing SSH setups can keep working through ordinary Git. `gpm` does not generate SSH keys, install SSH aliases, alter remote URLs, or set up an automatic `gh` account-switching hook.
 
-## Profile-aware `gh`
+</details>
+
+### Git and GitHub CLI reference
+
+<details>
+<summary>Global and isolated logins, shell activation, list, check, and clone</summary>
+
+#### Profile-aware `gh` details
 
 In the setup tree, open **Reconcile GitHub CLI configuration**:
 
@@ -255,7 +442,7 @@ In the setup tree, open **Reconcile GitHub CLI configuration**:
 
 To have setup update and source the startup file automatically in the current shell, start it from zsh with:
 
-```sh
+```zsh
 source <(gpm setup-shell)
 ```
 
@@ -275,7 +462,7 @@ Keep typing `gh auth status`, `gh pr list`, and other `gh` commands as usual. Th
 
 Work and personal terminals can run `gh` concurrently without switching a shared account. Invoking the installed `gh` by absolute path or running with a PATH that doesn't include the launcher bypasses profile selection. To disable the launcher, remove the marked **GitProfileManager: gh launcher** block and start a fresh terminal. Rollback and `nuke` restore Git configuration, not the shell block or moved GitHub CLI logins.
 
-## `gpm list`
+#### `gpm list`
 
 ```sh
 gpm list
@@ -283,7 +470,7 @@ gpm list
 
 List your managed profiles and their directory routes. Each route shows its author identity and any configured hosts, account names, and credential methods. It does not contact providers or print tokens.
 
-## `gpm check`
+#### `gpm check`
 
 ```sh
 gpm check
@@ -293,13 +480,15 @@ gpm check "$HOME/Projects/Company/project" --network
 
 Run `gpm check` with no arguments from inside a repository, or pass a repository path from anywhere. It shows the selected profile, effective author settings and their origins, and a summary of HTTPS credential settings for `origin`. It hides credential values. A repository-local name or email can still override the managed profile; the origin tells you where the winning setting came from.
 
+For an HTTPS `origin`, enrolled accounts for other hosts appear separately; they do not apply to that remote. The **Profile GitHub CLI (gh)** line shows whether a separate login is configured, not which account is active in your shell. Without a separate login, `gh` keeps using its global config. Run `gh auth status` in the relevant directory to check the active login.
+
 Without `--network`, `check` does not contact the remote. Add `--network` to check HTTPS read access to `origin` and verify the configured GitHub account in Keychain where applicable. Read access alone does not establish which account was used, especially for a public repository.
 
 Pass an actual checkout, not just its profile root. For example, if `~/Projects/Company` contains a checkout named `project`, run `gpm check "$HOME/Projects/Company/project"`. If the checkout has no `origin`, `check` still shows the author settings but has no remote URL to use for its HTTPS credential report.
 
 If a managed file differs from the saved revision, `check` warns, shows the live Git settings it can read, and exits nonzero. Any requested network check is skipped. `check` never rewrites the config. Use the reported path to review the external edit before running a command that changes configuration.
 
-## `gpm clone`
+#### `gpm clone`
 
 For the first private HTTPS clone, Git might not yet have a Git directory to match. Use `gpm clone` to select authentication based on where the repository will be stored:
 
@@ -309,7 +498,14 @@ gpm clone https://github.com/example-org/example-repo.git "$HOME/Projects/Compan
 
 Replace the example URL and path. The destination must be under a registered root with a managed account for the URL's host. Use a URL without embedded credentials. `gpm clone` adds the selected settings to that Git invocation only; afterward, use ordinary `git status`, `git commit`, `git pull`, and `git push`.
 
-## `gpm remove`
+</details>
+
+### Removal and recovery reference
+
+<details>
+<summary>Cleanup safeguards, uninstall, rollback, and interrupted transactions</summary>
+
+#### `gpm remove`
 
 Preview the removal first, then rerun without `--preview` when you're ready:
 
@@ -322,7 +518,7 @@ The second command asks you to approve the configuration removal interactively. 
 
 If you explicitly choose **Review optional repository cleanup**, provide the exact paths to inspect. The tool lists eligible paths, asks for a first confirmation before checking remote refs, and then requires the exact phrase `TRASH work` (replace `work` with the profile name). Only after those confirmations and safety checks can an eligible checkout move to macOS Trash. Linked worktrees, nested repositories, ignored or untracked files, and local refs that can't be verified on HTTPS `origin` can block cleanup. If a check fails or you're unsure, keep the repository and inspect it separately. Declining cleanup does not prevent removing just the profile.
 
-## `gpm uninstall`
+#### `gpm uninstall` details
 
 ```sh
 gpm uninstall --preview
@@ -335,7 +531,7 @@ Uninstall refuses to proceed while your profiles are still managed. Use the same
 
 Uninstall keeps your private state and rollback history, Git configuration, repositories, credentials, and shell startup files. If you added a `PATH` line solely for `gpm`, remove that line yourself; keep any shared directory that other tools use. If you installed with Cargo, detach the managed profiles and use `cargo uninstall gitprofilemanager` instead.
 
-## `gpm history`
+#### `gpm history`
 
 ```sh
 gpm history
@@ -343,7 +539,7 @@ gpm history
 
 List retained revision numbers and the protected initial baseline without changing anything. Use a listed number with `gpm rollback`. Older revisions may be pruned to keep stored state below 100 MB, but the original baseline is retained.
 
-## `gpm rollback`
+#### `gpm rollback`
 
 ```sh
 gpm rollback --preview
@@ -353,7 +549,7 @@ gpm rollback 2
 
 With no revision number, `rollback` targets the previous retained revision, or the initial baseline if there isn't an earlier retained revision. For a numbered rollback, replace `2` with a number shown by `gpm history`. A preview does not apply the plan. Rerun the same command without `--preview` to review and approve the restoration. `--initial` targets the protected baseline and cannot be combined with a revision number.
 
-## `gpm nuke`
+#### `gpm nuke`
 
 ```sh
 gpm nuke --preview
@@ -366,7 +562,7 @@ Rollback, including `nuke`, restores managed configuration, not external effects
 
 If your setup already uses a managed GitHub credential helper, keep the `gpm` executable in a stable location. After moving it or upgrading from the old executable name, rerun setup for an existing profile and approve the plan with the same profile settings to refresh the helper paths.
 
-## `gpm recover`
+#### `gpm recover`
 
 ```sh
 gpm recover --preview
@@ -377,7 +573,12 @@ Use this when `gpm` reports a pending interrupted transaction. The preview lists
 
 If a managed file was edited outside `gpm` and the change conflicts with recovery or rollback, the tool stops instead of overwriting it. Inspect the reported path and preserve your edits; do not delete the state directory to clear a conflict.
 
-## Troubleshooting
+</details>
+
+### Troubleshooting
+
+<details>
+<summary>Symptoms and what to check</summary>
 
 | Symptom | What to check |
 | --- | --- |
@@ -392,3 +593,5 @@ If a managed file was edited outside `gpm` and the change conflicts with recover
 | An interrupted transaction blocks normal commands | Run `gpm recover --preview` before another setup or rollback. If a conflict is reported, resolve the conflicting change before retrying. |
 
 See the [technical specification](../spec.md) for design decisions or the [Developer Guide](./developer-guide.md) to work on `gpm` itself.
+
+</details>
