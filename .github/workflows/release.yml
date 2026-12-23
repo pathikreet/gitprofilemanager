@@ -40,7 +40,10 @@ jobs:
           cargo test --locked
 
   release-intent:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.deleted == false
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.event.deleted == false &&
+      !contains(github.event.head_commit.message, '[skip-ci]')
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
