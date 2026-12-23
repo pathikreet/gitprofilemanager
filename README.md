@@ -48,3 +48,5 @@ If a profile or retained revision was generated before the rename to `gpm`, its 
 ## Development
 
 See the [Developer Guide](./docs/developer-guide.md) for the architecture, an isolated setup walkthrough, credential and rollback invariants, and instructions for testing, extending, and releasing `gpm`.
+
+To report a bug, propose a feature, or submit a pull request, see the [contributing guide](./CONTRIBUTING.md).

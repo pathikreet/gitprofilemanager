@@ -171,6 +171,8 @@ Use the version in [Cargo.toml](../Cargo.toml). The packaging script rejects a n
 
 The [GitHub release workflow](../.github/workflows/release.yml) runs native tests on both architectures for PRs targeting `main` and pushes to `main`. Require the PR checks before merging. Publishing runs only for a push to `main` whose tip is a merged PR's resulting commit or whose tip commit message contains `[release]`. A PR merge that also contains the marker still triggers just one release.
 
+To skip publishing after merging, add `[skip-ci]` to the resulting commit message on `main`. This skips the release even if the message also contains `[release]`. Tests still run on the pull request and after the merge.
+
 Tags use `vMAJOR.MINOR.PATCH`. After both test jobs pass on a release commit, Actions validates the version updates and reserves the next patch in the series defined by [Cargo.toml](../Cargo.toml). If a newer commit in that series already has a reservation, the older run skips packaging and publishing rather than giving older code a higher version. A retry that has not been superseded reuses its reserved tag. Publication still requires successful packaging.
 
 The release job starts with a shallow checkout pinned to the event commit. Version preparation fetches only `main` history for the ancestry check and tags in the current release series for patch allocation. It does not switch the checkout to the latest `main` tip or fetch unrelated branches.
