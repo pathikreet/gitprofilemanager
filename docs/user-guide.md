@@ -17,7 +17,7 @@ Paste this command into a macOS zsh, bash, or sh terminal. It downloads [the ins
   /bin/sh "$tmp")
 ```
 
-You can [review the installer](../scripts/install.sh) before running it. To install a specific [published version](https://github.com/pathikreet/gitprofilemanager/releases), add it as an argument: `/bin/sh "$tmp" 0.1.0)`.
+You can [review the installer](../scripts/install.sh) before running it. To install a specific [published version](https://github.com/pathikreet/gitprofilemanager/releases), add it as an argument before the closing `)`. The installer checks for existing copies and saved state before replacing the binary. Choose which history to reuse if asked. For unattended upgrades, set `GITPROFILEMANAGER_STATE_DIR` to the existing state directory first. After installation, if multiple binaries are found, the installer offers to [choose which one runs on PATH](#choose-which-gpm-runs). Skipping leaves PATH and shell files untouched. Releases that predate state selection can be installed from the shell only when no earlier installation or managed state is detected.
 
 After it succeeds, add the directory to `PATH` for the current zsh, bash, or sh terminal if needed:
 
@@ -34,19 +34,30 @@ Only signed releases include a `.pkg`. If the release has no `.pkg`, use the ZIP
 
 1. Download `gpm-<tag>-universal-apple-darwin.pkg` from [GitHub Releases](https://github.com/pathikreet/gitprofilemanager/releases).
 2. Double-click the signed installer and follow the prompts. macOS may ask for administrator approval. The installer places `gpm` in `/usr/local/bin` and registers that directory with the macOS login-shell PATH mechanism. It does not edit your personal shell files.
-3. Open a new Terminal window and check the installation:
+
+3. Open a new Terminal window and check the installation. The `.pkg` is installed for the machine and does not have your interactive shell's PATH or a reliable target user for profile selection. Run `gpm state` and then `gpm path` as your own user:
 
 ```sh
 git --version
 gpm --version
-gpm setup --preview
+/usr/local/bin/gpm state
+/usr/local/bin/gpm path
+/usr/local/bin/gpm setup --preview
 ```
+
+### Choose which `gpm` runs
+
+Run `gpm path` from zsh or Bash to review the executables in the standard install locations and on your current PATH. If multiple copies are found, pick one or choose **Skip; leave PATH unchanged**. Picking one adds a private launcher containing only `gpm` to the detected shell's startup file. It does not remove other copies or change which `git` and `gh` run. Follow the displayed `source` command to apply the choice without opening another terminal. Use `type -a gpm` to check the order.
+
+The chooser highlights which binary will run. If you prefer a different copy after a shell install, plain `gpm` will not use the freshly installed binary once the PATH choice is active. The warning shows how to run it by full path or switch later. Warning text stays plain when `NO_COLOR` is set or `TERM=dumb`.
+
+Non-interactive installs skip this optional step. To undo the choice later, remove the marked **GitProfileManager: gpm selection** block from the startup file. If the selected binary is removed, that block no longer activates the launcher.
 
 ### Use `gpm` in a terminal that is already open
 
 For the portable ZIP, run `gpm` using the path where you installed it, for example `"$HOME/.local/bin/gpm" setup`. For the signed `.pkg`, run `/usr/local/bin/gpm setup`.
 
-Setup prints **PATH help** when `PATH` does not select the running executable. You can reopen it from the **PATH help** branch in the tree. It shows the `export` line to paste into your current shell and where to configure it for future shells. This help only concerns putting `gpm` itself on PATH. The installer does not edit your shell files; [profile-aware `gh`](#profile-aware-gh) has a separate approval prompt.
+Setup prints **PATH help** when `PATH` does not select the running executable. You can reopen it from the **PATH help** branch in the tree. It shows the `export` line to paste into your current shell and where to configure it for future shells. This help only concerns putting `gpm` itself on PATH; [profile-aware `gh`](#profile-aware-gh) has a separate approval prompt.
 
 ### Optional: verify either download
 
@@ -78,16 +89,13 @@ Use a native Rust toolchain and run `cargo install --path . --locked` from the s
 
 ### Choose where state lives
 
-With the `.pkg` installed, state defaults to `~/Library/Application Support/GitProfileManager`, separately for each user. With a portable binary at `~/.local/bin/gpm`, the default remains `~/.local/bin/.gitprofilemanager`. When running from a build directory or another location with no default, specify a stable, private state directory:
+New `.pkg` and portable installations share `~/Library/Application Support/GitProfileManager` as the default per-user state directory. The sole history in that location is reused automatically. If saved state is found outside the default or more than one history is found, select one before using `gpm` without an override. The shell installer offers the choice before installing; with the `.pkg`, run `gpm state` from your own account after installation.
 
-```sh
-export GITPROFILEMANAGER_STATE_DIR="$HOME/.local/state/gitprofilemanager"
-gpm setup --preview
-```
+`gpm state` checks the default, `~/.local/bin/.gitprofilemanager`, and the old locations beside portable executables it finds on `PATH`. If you originally used a custom path, enter it when prompted or run `gpm state --state-dir "/path/to/original/state"`. An arbitrary custom location cannot be discovered unless you provide it. The selected directory must have an existing manifest for your global Git config. `gpm` saves only the directory path in a private `~/.gitprofilemanager-state-dir` file that both installed copies read; it never merges or moves histories.
 
-You can also pass `--state-dir` instead of setting the variable. Use the same state location for subsequent commands, including rollback. Changing it does not migrate your profiles. Do not initialize a second state directory against the same already-managed global Git config. An existing state directory must have permissions `0700`.
+For commands other than `gpm state`, `--state-dir` and `GITPROFILEMANAGER_STATE_DIR` temporarily override the saved selection without changing it. When running from a build directory, still provide an explicit state directory. Changing state locations does not migrate profiles. Do not initialize a second state directory against the same managed global Git config. An existing state directory must have permissions `0700`.
 
-If you switch from the portable binary to the `.pkg`, keep using your existing state directory with `GITPROFILEMANAGER_STATE_DIR` or `--state-dir`. If your GitHub helper still points to the old executable, run setup with the new executable and that same state directory to refresh the managed helper paths before removing the old copy.
+If your GitHub helper still points to the old executable after you switch install methods, run setup with the new executable and the same state directory to refresh the managed helper paths before removing the old copy.
 
 ## Command reference
 
@@ -108,6 +116,8 @@ In the syntax below, brackets mark optional arguments and angle brackets mark va
 | [`remove`](#gpm-remove) | `gpm remove <PROFILE> [--preview]` | Remove a profile from managed Git configuration. Keep repositories unless you explicitly approve optional cleanup. |
 | [`uninstall`](#gpm-uninstall) | `gpm uninstall [--preview]` | Remove this installed copy of `gpm`; retain private state and Git data. |
 | [`history`](#gpm-history) | `gpm history` | Show retained revisions and the protected initial baseline. |
+| [State selection](#choose-where-state-lives) | `gpm state [--state-dir <PATH>]` | Find or select the existing state shared by installed copies. |
+| [PATH selection](#choose-which-gpm-runs) | `gpm path` | Choose which installed `gpm` the current shell should find first. |
 | [`rollback`](#gpm-rollback) | `gpm rollback [<REVISION>] [--preview]` or `gpm rollback --initial [--preview]` | Restore a previous, specific, or initial revision. |
 | [`nuke`](#gpm-nuke) | `gpm nuke [--preview]` | Restore the original Git configuration. Equivalent to `gpm rollback --initial`. |
 | [`recover`](#gpm-recover) | `gpm recover [--preview]` | Inspect or finish an already approved interrupted transaction. |

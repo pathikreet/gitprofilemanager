@@ -89,7 +89,11 @@ For a first HTTPS clone, `gpm clone` selects the destination route, requires a m
 
 ## 5. Manifest, transaction, and rollback invariants
 
-State defaults to `~/Library/Application Support/GitProfileManager` for `/usr/local/bin/gpm`, or `.gitprofilemanager` beside a portable executable in a stable user-owned `bin`. An explicit private state location can override it. The state directory uses mode `0700`; `manifest.json` uses `0600`. The JSON manifest records the schema and global entry point, protected first-touch snapshots, retained revisions, pending changes, and size ledger. It contains copies of managed Git config, which **can include secrets from existing files**. Never share it, add it to version control, or print raw snapshot contents.
+State defaults to `~/Library/Application Support/GitProfileManager` for installed binaries. The shell installer runs `gpm state` before replacing a binary. The system `.pkg` does not inspect a user's home from a privileged installation process; `gpm state` runs in the user's Terminal after installation. A single history at the default is reused automatically; non-default or ambiguous histories require a choice. `gpm state` validates the existing manifest and records the chosen path in the per-user `~/.gitprofilemanager-state-dir` file (`0600`). An explicit state override on other commands bypasses discovery without changing the saved choice.
+
+The state directory uses mode `0700`; `manifest.json` uses `0600`. The JSON manifest records the schema and global entry point, protected first-touch snapshots, retained revisions, pending changes, and size ledger. It contains copies of managed Git config, which **can include secrets from existing files**. Never share it, add it to version control, or print raw snapshot contents.
+
+Binary selection is separate from state selection. Discovery checks the standard install locations and all executable `gpm` entries on the user's PATH, resolving symlinks to avoid duplicate choices. After installation, the shell installer offers `gpm path`; `.pkg` users can run it from their own shell. An approved choice prepends a user-owned directory containing only a `gpm` symlink rather than changing the precedence of other tool directories. Skipping and non-interactive use do not write shell files.
 
 A configuration operation follows this sequence:
 

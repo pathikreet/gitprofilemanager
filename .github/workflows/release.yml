@@ -120,6 +120,7 @@ jobs:
           notes="Portable macOS ZIP (Apple Silicon and Intel). The binary is not Apple Developer ID-signed or notarized. No .pkg installer is included."
           if [ "$PUBLISH_SIGNED_MACOS_PKG" = true ]; then
             set -- "$@" "dist/$release.pkg" "dist/$release.pkg.sha256"
-            notes="Developer ID-signed and Apple-notarized macOS downloads for Apple Silicon and Intel."
+
+            notes="Developer ID-signed and Apple-notarized macOS downloads for Apple Silicon and Intel. After installing the .pkg, run \`/usr/local/bin/gpm state\` to review existing state and \`/usr/local/bin/gpm path\` to optionally choose which copy runs."
           fi
           gh release create "$RELEASE_TAG" --verify-tag --generate-notes --notes "$notes" "$@"

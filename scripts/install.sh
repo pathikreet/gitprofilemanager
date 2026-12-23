@@ -35,6 +35,8 @@ esac
 
 archive="gpm-${tag}-universal-apple-darwin.zip"
 download="$releases/download/$tag"
+
+caller=$(pwd -P)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/gpm-install.XXXXXXXX")
 trap 'rm -f -- "$scratch/$archive" "$scratch/$archive.sha256" "$scratch/gpm"; rmdir -- "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -52,10 +54,43 @@ reported=$(./gpm --version) || fail "The downloaded binary could not run on this
 bin_dir="$HOME/.local/bin"
 
 [ ! -d "$bin_dir/gpm" ] || fail "Can't install over the directory $bin_dir/gpm."
+
+if ./gpm state --help >/dev/null 2>&1; then
+    (cd "$caller" && "$scratch/gpm" state) || fail "No binary was installed."
+else
+    (
+        cd "$caller"
+        global=${GIT_CONFIG_GLOBAL:-"$HOME/.gitconfig"}
+        managed=no
+        if [ -f "$global" ]; then
+            if grep -Fq 'Managed by GitProfileManager.' "$global"; then
+                managed=yes
+            elif [ "$?" -ne 1 ]; then
+                fail "Couldn't inspect the existing Git configuration."
+            fi
+        fi
+        if command -v gpm >/dev/null 2>&1 ||
+            [ -e "$bin_dir/gpm" ] || [ -e /usr/local/bin/gpm ] ||
+            [ -n "${GITPROFILEMANAGER_STATE_DIR:-}" ] ||
+            [ -e "$HOME/.gitprofilemanager-state-dir" ] ||
+            [ -e "$bin_dir/.gitprofilemanager/manifest.json" ] ||
+            [ -e "$HOME/Library/Application Support/GitProfileManager/manifest.json" ] ||
+            [ "$managed" = yes ]; then
+            fail "$tag predates shared state selection. Use a newer release to upgrade an existing installation."
+        fi
+        printf '%s\n' "Note: $tag predates shared state selection."
+    )
+fi
 mkdir -p "$bin_dir"
 install -m 755 gpm "$bin_dir/gpm"
 printf 'Installed %s at %s\n' "$reported" "$bin_dir/gpm"
-case ":${PATH:-}:" in
-    *":$bin_dir:"*) ;;
-    *) printf 'Add %s to your PATH to run gpm by name.\n' "$bin_dir" ;;
-esac
+
+if "$bin_dir/gpm" path --help >/dev/null 2>&1; then
+    (cd "$caller" && "$bin_dir/gpm" path) ||
+        printf '%s\n' 'gpm was installed, but PATH selection did not finish. Run gpm path to try again.' >&2
+else
+    case ":${PATH:-}:" in
+        *":$bin_dir:"*) ;;
+        *) printf 'Add %s to your PATH to run gpm by name.\n' "$bin_dir" ;;
+    esac
+fi

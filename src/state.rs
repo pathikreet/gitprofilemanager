@@ -15,7 +15,7 @@ use crate::{
         files::{self, Change, Image, STATE_LIMIT},
 
         git::Git,
-        paths::Paths,
+        paths::{Paths, STATE_MANIFEST as MANIFEST},
     },
 
     gh_cli::ConfigMove,
@@ -24,7 +24,6 @@ use crate::{
 };
 
 const SCHEMA: u32 = 1;
-const MANIFEST: &str = "manifest.json";
 const STAGING: &str = ".manifest-write";
 
 type Images = BTreeMap<PathBuf, Image>;
