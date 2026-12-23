@@ -162,9 +162,17 @@ unzip -l gpm-v0.1.0-universal-apple-darwin.zip
 
 Use the version in [Cargo.toml](../Cargo.toml). The packaging script rejects a nonmatching tag, builds both locked targets, and combines them with `lipo`. The ZIP contains only `gpm`. Test it from a fresh user-owned `bin` against an isolated home without Cargo on `PATH`.
 
-The [GitHub release workflow](../.github/workflows/release.yml) runs native tests on both architectures for pushes to `main` and pushed `v*` tags. The test and release jobs cache Cargo's registry index and downloaded crates by runner OS, architecture, and `Cargo.lock`. The first run for a new key downloads dependencies; compiled output is not cached.
+The [GitHub release workflow](../.github/workflows/release.yml) runs native tests on both architectures for PRs targeting `main` and pushes to `main`. Require the PR checks before merging. Publishing runs only for a push to `main` whose tip is a merged PR's resulting commit or whose tip commit message contains `[release]`. A PR merge that also contains the marker still triggers just one release.
 
-Only tag pushes publish downloads. Leave the Actions variable `PUBLISH_SIGNED_MACOS_PKG` unset or set it to `false`. Push a matching tag (for example `v0.1.0`) from a reviewed commit. When both test jobs pass, Actions publishes the universal ZIP and its SHA-256 checksum. No Apple account or signing secrets are needed. The release notes say that the binary is not Developer ID-signed or notarized and that no `.pkg` is included. This workflow does not publish to Homebrew.
+Tags use `vMAJOR.MINOR.PATCH`. After both test jobs pass on a release commit, Actions validates the version updates and reserves the next patch in the series defined by [Cargo.toml](../Cargo.toml). If a newer commit in that series already has a reservation, the older run skips packaging and publishing rather than giving older code a higher version. A retry that has not been superseded reuses its reserved tag. Publication still requires successful packaging.
+
+The release job starts with a shallow checkout pinned to the event commit. Version preparation fetches only `main` history for the ancestry check and tags in the current release series for patch allocation. It does not switch the checkout to the latest `main` tip or fetch unrelated branches.
+
+For an explicit release, an authorized maintainer can push to protected `main` with a tip commit message such as `Fix installer edge case [release]`. Actions creates the tag; a tag push by itself does not trigger this workflow. The marker is not an authorization check: keep direct writes to `main` restricted. Use GitHub tag rules to protect the `v*` namespace from unauthorized creation or changes, including attempts to run a historical workflow from an older commit. Allow the release automation to create its tags.
+
+The [version preparation script](../scripts/prepare-release.sh) sets the binary version to the exact tag in the runner's manifest and lockfile without changing dependencies or committing anything back to `main`. To reproduce a release made by this workflow, run `sh scripts/prepare-release.sh v0.1.5` from a disposable checkout of that tag, then run `sh scripts/package-release.sh v0.1.5`. The test and package jobs cache Cargo downloads by runner OS, architecture, and the original lockfile, not the compiled output.
+
+Leave `PUBLISH_SIGNED_MACOS_PKG` unset or `false` for the default universal ZIP and its SHA-256 checksum. No Apple account or signing secrets are needed. The workflow does not publish to Homebrew.
 
 #### Enable the signed `.pkg` later
 
@@ -175,7 +183,8 @@ Only tag pushes publish downloads. Leave the Actions variable `PUBLISH_SIGNED_MA
    - `APPLE_CERTIFICATES_PASSWORD`: the `.p12` export password.
    - `APPLE_APPLICATION_IDENTITY` and `APPLE_INSTALLER_IDENTITY`: the exact Keychain identity names for the two Developer ID certificates.
    - `APPLE_ID`, `APPLE_APP_PASSWORD`, and `APPLE_TEAM_ID`: the Apple Account email, app-specific password (not the Apple Account password), and Developer Team ID.
-4. Under **Actions → Variables**, add the repository variable `PUBLISH_SIGNED_MACOS_PKG` with value `true`. Restrict who can push release tags, and push a **new** matching `v*` tag after updating the version in [Cargo.toml](../Cargo.toml) and the lockfile. Changing the variable does not modify existing GitHub releases.
+
+4. Under **Actions → Variables**, add the repository variable `PUBLISH_SIGNED_MACOS_PKG` with value `true`. This applies to subsequent automatic and manual releases; changing the variable does not modify existing GitHub releases.
 
 Keep the `.p12`, its password, and the app-specific password out of the repository and logs. The signed workflow uses a temporary keychain, signs the binary and `.pkg`, submits the `.zip` and `.pkg` to Apple, and staples the accepted ticket to the `.pkg` before generating both checksums. Missing secrets, signing failures, or notarization failures stop publication; opting in never falls back to the unsigned ZIP.
 
