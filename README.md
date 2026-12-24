@@ -16,11 +16,17 @@ Building from source is optional: run `cargo install --path . --locked` with a n
 
 ## First use
 
+**26-second setup demo:** Set up Git for a work folder, from choosing the folder to reviewing and applying your changes.
+
+[![Setup demo: choose a project folder, set your commit name and email, review the draft, and approve the changes.](./docs/assets/setup-demo.gif)](./docs/assets/setup-demo.gif)
+
+Follow along with the steps below:
+
 1. Run `gpm setup --preview` to inspect Git without creating files.
 2. Run `gpm setup` to open the setup tree. It starts with `work`; choose **Add profile** to draft `personal` or any custom profile in the same session. Use `gpm setup --profile <name>` to start with a different profile.
 
-3. Use **Up/Down** to move, **Enter** to open a row, **Left/Right** to fold or expand profiles, and **Esc** to go back. Choose **Add or register a directory**, enter an existing or new path, and configure its author and optional **Provider accounts**. Compatible directories share `~/.gitconfig-<profileName>`; named identities use `~/.gitconfig-<profileName>.<identityName>`. Save the directory to the draft. Subroots inherit provider routes unless overridden, and overlapping roots must belong to the same profile.
-4. If setup finds an unmanaged global config, choose how to preserve it under **Reconcile Git configuration**. A work-only include changes where existing settings apply. Select **Review all profiles and apply** to see a single plan; going back keeps the draft, and canceling applies nothing.
+3. Follow the **Next** prompt at the top of setup. In **Profiles and folders**, choose **Add or register a directory**, then set the commit name and email and, optionally, **Provider accounts**. **Up/Down** moves, **Enter** opens, **Left/Right** folds or expands profiles, and **Esc** goes back. Save the folder to the draft. Compatible folders share `~/.gitconfig-<profileName>`; named identities use `~/.gitconfig-<profileName>.<identityName>`. Subroots inherit provider routes unless overridden, and overlapping roots must belong to the same profile.
+4. If setup finds an unmanaged global config, choose how to preserve it under **Reconcile Git configuration**. A work-only include changes where existing settings apply. Choose **Review changes** to see a single plan, then **Apply changes** to approve it. Going back keeps the draft, and canceling applies nothing.
 
 5. Run `gpm list` or `gpm check <repository>`. `check` shows directory-based selection, effective author settings and origins, and matching HTTPS credential configuration without exposing credentials. Add `--network` to check origin read access and the configured GitHub Keychain account.
 

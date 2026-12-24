@@ -19,7 +19,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, Borders, List, ListState, Padding, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 use ratatui_textarea::{CursorMove, TextArea};
 
@@ -39,6 +39,7 @@ impl std::error::Error for Cancelled {}
 pub struct Row {
     pub label: String,
     pub detail: String,
+    pub section: Option<&'static str>,
     pub parent: Option<usize>,
     pub expanded: Option<bool>,
 }
@@ -48,6 +49,7 @@ impl Row {
         Self {
             label: label.into(),
             detail: detail.into(),
+            section: None,
             parent: None,
             expanded: None,
         }
@@ -338,9 +340,16 @@ impl Ui {
                 eprintln!(
                     "\nGit Profile Manager / {}\n{}",
                     display(title),
-                    display(subtitle)
+                    if tree {
+                        display_document(subtitle)
+                    } else {
+                        display(subtitle)
+                    },
                 );
                 for (i, row) in rows.iter().enumerate() {
+                    if let Some(section) = row.section {
+                        eprintln!("\n{section}");
+                    }
                     eprintln!("  {}. {}", i + 1, row.line());
                     if !row.detail.is_empty() {
                         eprintln!("     {}", display(&row.detail));
@@ -770,16 +779,31 @@ fn render_menu(
     };
     let accent = chrome.accent;
     let body = chrome.render(frame, title, footer);
-    let (body, intro) = if subtitle.is_empty() || body.height < 6 {
-        (body, None)
+
+    let body = if subtitle.is_empty() || body.height < 6 {
+        body
     } else {
+        let text = if tree {
+            let mut text = Text::from(display_document(subtitle));
+            if let Some(next) = text.lines.first_mut() {
+                next.style = Style::new().add_modifier(Modifier::BOLD);
+            }
+            Paragraph::new(text).wrap(Wrap { trim: true })
+        } else {
+            wrapped(subtitle)
+        };
+        let height = if tree {
+            text.line_count(body.width)
+                .min(3)
+                .min(usize::from(body.height.saturating_sub(5))) as u16
+        } else {
+            2
+        };
         let [intro, list] =
-            Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(body);
-        (list, Some(intro))
+            Layout::vertical([Constraint::Length(height), Constraint::Min(1)]).areas(body);
+        frame.render_widget(text, intro);
+        list
     };
-    if let Some(intro) = intro {
-        frame.render_widget(wrapped(subtitle), intro);
-    }
 
     let index = state.selected().unwrap_or(0);
     let row = &rows[index];
@@ -789,50 +813,97 @@ fn render_menu(
         &row.detail
     };
     let (list_area, detail_area) = if body.width >= 80 {
-        let [list, detail] =
-            Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
-                .areas(body);
+        let layout = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]);
+        let [list, detail] = if tree { layout.spacing(1) } else { layout }.areas(body);
         (list, Some(detail))
     } else if body.height >= 8 {
+        let detail_height = if tree && body.height >= 9 { 5 } else { 4 };
         let [list, detail] =
-            Layout::vertical([Constraint::Min(4), Constraint::Length(4)]).areas(body);
+            Layout::vertical([Constraint::Min(4), Constraint::Length(detail_height)]).areas(body);
         (list, Some(detail))
     } else {
         (body, None)
     };
     let list_title = format!(
         " {}  {}/{} ",
-        if tree {
-            "Configuration tree"
-        } else {
-            "Choices"
-        },
+        if tree { "Setup options" } else { "Choices" },
         index + 1,
         rows.len()
     );
-    frame.render_stateful_widget(
+    let selected_style = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
+    let list = if tree {
+        List::new(rows.iter().enumerate().map(|(i, row)| {
+            let mut lines = Vec::new();
+            if let Some(section) = row.section {
+                lines.push(Line::styled(
+                    format!("  {section}"),
+                    accent.add_modifier(Modifier::BOLD),
+                ));
+            }
+            let prefix = if i == index { "> " } else { "  " };
+            lines.push(Line::styled(
+                format!("{prefix}{}", row.line()),
+                if i == index {
+                    selected_style
+                } else {
+                    Style::default()
+                },
+            ));
+            ListItem::new(lines)
+        }))
+    } else {
         List::new(rows.iter().map(Row::line))
-            .block(panel(list_title, accent))
             .highlight_symbol("> ")
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)),
-        list_area,
-        state,
-    );
+            .highlight_style(selected_style)
+    };
+    frame.render_stateful_widget(list.block(panel(list_title, accent)), list_area, state);
     if let Some(area) = detail_area {
-        let detail = if row.detail.is_empty() {
-            display(&row.label)
+        let detail = if tree {
+            let mut lines = vec![Line::styled(
+                display(&row.label),
+                Style::new().add_modifier(Modifier::BOLD),
+            )];
+            if !row.detail.is_empty() {
+                if area.height >= 8 {
+                    lines.push(Line::default());
+                }
+                lines.push(Line::raw(display(&row.detail)));
+            }
+            Text::from(lines)
+        } else if row.detail.is_empty() {
+            Text::from(display(&row.label))
         } else {
-            format!("{}\n{}", display(&row.label), display(detail))
+            Text::from(format!("{}\n{}", display(&row.label), display(detail)))
+        };
+        let title = if tree {
+            " About this choice "
+        } else {
+            " Selected "
         };
         frame.render_widget(
             Paragraph::new(detail)
                 .wrap(Wrap { trim: true })
-                .block(panel(" Selected ", accent).padding(Padding::horizontal(1))),
+                .block(panel(title, accent).padding(Padding::horizontal(1))),
             area,
         );
     }
 
-    usize::from(list_area.height.saturating_sub(2)).max(1)
+    let mut budget = usize::from(list_area.height.saturating_sub(2));
+    if !tree {
+        return budget.max(1);
+    }
+    rows.iter()
+        .skip(state.offset())
+        .take_while(|row| {
+            let height = 1 + usize::from(row.section.is_some());
+            if height > budget {
+                return false;
+            }
+            budget -= height;
+            true
+        })
+        .count()
+        .max(1)
 }
 
 #[cfg(test)]
@@ -883,16 +954,69 @@ mod tests {
     }
 
     #[test]
+    fn setup_tree_shows_the_next_step_and_groups_choices_without_extra_selection_rows() -> Result<()>
+    {
+        let mut screen = Terminal::new(TestBackend::new(100, 24))?;
+        let mut rows = [
+            Row::new("Profile: work", "Work profile"),
+            Row::new(
+                "Add or register a directory",
+                "Pick an existing project folder.",
+            ),
+            Row::new(
+                "Git profile priority",
+                "Pick which settings Git uses first.",
+            ),
+            Row::new("Review changes", "Read the proposed changes."),
+        ];
+        rows[0].section = Some("Profiles and folders");
+        rows[0].expanded = Some(true);
+        rows[1].parent = Some(0);
+        rows[2].section = Some("Git and GitHub settings");
+        rows[3].section = Some("Review and finish");
+        let mut state = ListState::default().with_selected(Some(1));
+        screen.draw(|frame| {
+            render_menu(
+                frame,
+                &Chrome::new(true, &[]),
+                "Setup / Configure profiles",
+                "Next: Add a folder to work.\nDraft only | Profiles: 1 | Folders: 0",
+                &rows,
+                &mut state,
+                true,
+            );
+        })?;
+        let buffer = screen.backend().buffer();
+        let text = buffer
+            .content()
+            .chunks(100)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Next: Add a folder to work."));
+        assert!(text.contains("Draft only | Profiles: 1 | Folders: 0"));
+        let profiles = text.find("Profiles and folders").expect(&text);
+        let selected = text
+            .find(">       Add or register a directory")
+            .expect(&text);
+        let settings = text.find("Git and GitHub settings").expect(&text);
+        let finish = text.find("Review and finish").expect(&text);
+        assert!(profiles < selected && selected < settings && settings < finish);
+        assert!(text.contains("Setup options  2/4"));
+        assert!(text.contains("Pick an existing project folder."));
+        Ok(())
+    }
+
+    #[test]
     fn narrow_monochrome_tree_scrolls_to_the_selection_and_keeps_navigation_visible() -> Result<()>
     {
         let mut screen = Terminal::new(TestBackend::new(44, 13))?;
         let mut rows: Vec<_> = (0..20)
             .map(|i| Row::new(format!("Profile {i}"), "Draft"))
             .collect();
-        rows.push(Row::new(
-            "Review all profiles and apply",
-            "Read the proposed changes.",
-        ));
+        rows.push(Row::new("Review changes", "Read the proposed changes."));
+        rows[0].section = Some("Profiles and folders");
+        rows[20].section = Some("Review and finish");
         let mut state = ListState::default().with_selected(Some(20));
         screen.draw(|frame| {
             render_menu(
@@ -913,7 +1037,8 @@ mod tests {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains(">   Review all profiles and apply"));
+        assert!(text.contains(">   Review changes"));
+        assert!(text.contains("Review and finish"));
         assert!(text.contains("Esc Back"));
         assert!(text.contains("21/21"));
         Ok(())

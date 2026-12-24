@@ -139,7 +139,10 @@ impl<'a> Draft<'a> {
             .map(|(_, node)| node)
             .find(|node| *node == SetupNode::Adopt)
             .unwrap_or_else(|| {
-                if matches!(self.reconciliation, Reconciliation::New { .. })
+                if self.profiles.entries[initial].routes.is_empty() {
+                    expanded.insert(initial.into());
+                    SetupNode::AddDirectory(initial.into())
+                } else if matches!(self.reconciliation, Reconciliation::New { .. })
                     && self.reconciliation_pending()
                 {
                     SetupNode::Reconcile
@@ -158,13 +161,22 @@ impl<'a> Draft<'a> {
             let (rows, nodes): (Vec<_>, Vec<_>) =
                 self.tree(discovered, &expanded).into_iter().unzip();
             let index = nodes.iter().position(|node| *node == selected).unwrap_or(0);
-            let status = self.review_issue().map_or_else(
-                || "Ready to review. Nothing is written until you approve the full plan.".into(),
-                |issue| format!("Draft only | {issue}"),
+
+            let next = if selected == SetupNode::Adopt {
+                "Reuse an existing Git profile, or add a folder to a draft profile.".into()
+            } else {
+                self.review_issue().unwrap_or_else(|| {
+                    "Choose Review changes to check your draft before applying it.".into()
+                })
+            };
+            let status = format!(
+                "Next: {next}\nDraft only | Profiles: {} | Folders: {}",
+                self.profiles.entries.len(),
+                self.profiles.routes().count()
             );
 
             let previous = selected.clone();
-            match ui.menu("Setup / Profiles", &status, &rows, index, true)? {
+            match ui.menu("Setup / Configure profiles", &status, &rows, index, true)? {
                 Selection::Back => selected = SetupNode::Cancel,
                 Selection::Fold(index) => {
                     if let SetupNode::Profile(name) = &nodes[index] {
@@ -364,7 +376,13 @@ impl<'a> Draft<'a> {
             )?;
             return Ok(None);
         }
-        let mut lines = vec!["PROFILE ROUTES".to_owned()];
+
+        let mut lines = vec![
+            "Draft preview. Nothing has been applied. Go back to edit, or continue to approval."
+                .into(),
+            "".into(),
+            "PROFILES AND FOLDERS".into(),
+        ];
         for (name, root, route) in desired.routes() {
             lines.push(format!("  {name} / {}", root.display()));
             lines.push(format!("    Author: {} <{}>", route.name, route.email));
@@ -423,11 +441,12 @@ impl<'a> Draft<'a> {
         }
         lines.extend(["".into(), "PROPOSED CHANGES".into()]);
         lines.extend(plan.summary());
-        if !ui.document("Setup / Review draft", &lines.join("\n"), true)?
+
+        if !ui.document("Setup / Review changes", &lines.join("\n"), true)?
             || !ui.confirm(
-                "Apply setup revision?",
-                "Apply all reviewed profile changes as one revision.",
-                "Apply revision",
+                "Apply changes?",
+                "This saves the reviewed profiles and updates Git configuration.",
+                "Apply changes",
             )?
         {
             return Ok(None);
@@ -529,26 +548,6 @@ impl<'a> Draft<'a> {
 
     fn tree(&self, discovered: &Discovery, expanded: &BTreeSet<String>) -> Vec<(Row, SetupNode)> {
         let mut nodes = Vec::new();
-        if !matches!(self.reconciliation, Reconciliation::None) {
-            let scope = scope_label(&self.profiles)
-                .unwrap_or("Decision required. Choose where to keep your original Git settings.");
-            nodes.push((
-                Row::new("Reconcile Git configuration", scope),
-                SetupNode::Reconcile,
-            ));
-        }
-
-        nodes.push((
-            Row::new(
-                GIT_PROFILE_PRIORITY,
-                if self.profiles.prefer_profile_config {
-                    "Profile settings take priority. Use global Git settings for anything the profile doesn't set."
-                } else {
-                    "Choose whether Git should use a folder's profile settings before its global defaults."
-                },
-            ),
-            SetupNode::GitProfilePriority,
-        ));
 
         let pending = discovered
             .candidates
@@ -564,15 +563,15 @@ impl<'a> Draft<'a> {
         for (name, profile) in &self.profiles.entries {
             let count = profile.routes.len();
             let status = match count {
-                0 => "directory required".into(),
-                1 => "1 directory".into(),
-                _ => format!("{count} directories"),
+                0 => "needs a folder".into(),
+                1 => "1 folder".into(),
+                _ => format!("{count} folders"),
             };
             let is_expanded = expanded.contains(name);
             let parent = nodes.len();
             let mut profile_row = Row::new(
                 format!("Profile: {name} [{status}]"),
-                "A profile groups directory routes. Open it to add a directory or edit its author and HTTPS accounts.",
+                "A profile tells Git which name, email, and account to use in its folders.",
             );
             profile_row.expanded = Some(is_expanded);
             nodes.push((profile_row, SetupNode::Profile(name.clone())));
@@ -584,7 +583,7 @@ impl<'a> Draft<'a> {
                 child(
                     Row::new(
                         "Add or register a directory",
-                        "Use an existing project directory or a new path. Repositories will not be moved.",
+                        "Pick an existing project folder or enter a new path. Your repositories stay where they are.",
                     ),
                     SetupNode::AddDirectory(name.clone()),
                 );
@@ -634,16 +633,48 @@ impl<'a> Draft<'a> {
                 }
             }
         }
-        nodes.extend([
-            (Row::new("Add profile", "Stage another profile in the same revision."), SetupNode::AddProfile),
 
+        nodes.push((
+            Row::new(
+                "Add profile",
+                "Add a separate set of Git settings, for example for personal projects.",
+            ),
+            SetupNode::AddProfile,
+        ));
+        nodes[0].0.section = Some("Profiles and folders");
+        let settings_start = nodes.len();
+        if !matches!(self.reconciliation, Reconciliation::None) {
+            let scope = scope_label(&self.profiles)
+                .unwrap_or("Decision required. Choose how to keep your existing Git settings.");
+            nodes.push((
+                Row::new("Reconcile Git configuration", scope),
+                SetupNode::Reconcile,
+            ));
+        }
+        nodes.extend([
+            (
+                Row::new(
+                    GIT_PROFILE_PRIORITY,
+                    if self.profiles.prefer_profile_config {
+                        "Profile settings take priority. Use global Git settings for anything the profile doesn't set."
+                    } else {
+                        "Choose whether Git should use a folder's profile settings before its global defaults."
+                    },
+                ),
+                SetupNode::GitProfilePriority,
+            ),
             (Row::new("Reconcile GitHub CLI configuration", self.gh_move.as_ref().map_or_else(
                 || "Keep the global login, move it, or enable a separate profile login.".into(),
                 |(name, _)| format!("A move to {name} is staged for review."),
             )), SetupNode::GitHubCli),
+        ]);
+        nodes[settings_start].0.section = Some("Git and GitHub settings");
+
+        let finish_start = nodes.len();
+        nodes.extend([
             (
                 Row::new(
-                    "Review all profiles and apply",
+                    "Review changes",
                     self.review_issue().unwrap_or_else(|| "Preview directory routes, current Git scope, and every proposed file change before approving.".into()),
                 ),
                 SetupNode::Review,
@@ -651,6 +682,7 @@ impl<'a> Draft<'a> {
             (Row::new("PATH help", "Find the running copy of gpm and see how to add it to your shell's PATH."), SetupNode::PathHelp),
             (Row::new("Cancel setup", "Discard this draft without writing Git configuration."), SetupNode::Cancel),
         ]);
+        nodes[finish_start].0.section = Some("Review and finish");
         nodes
     }
 
@@ -669,7 +701,7 @@ impl<'a> Draft<'a> {
             .find(|(_, profile)| profile.routes.is_empty())
         {
             return Some(format!(
-                "Add a directory to {name}, or discard it from the setup tree."
+                "Add a folder to {name}, or discard that empty profile."
             ));
         }
 
@@ -1050,12 +1082,18 @@ fn edit_route(
             return Ok(None);
         }
     }
+
     let before = route.clone();
     let initially_ready = author_ready;
     let mut selected = 0;
     let title = format!("Setup / {profile} / Directory");
-    let subtitle = root.display().to_string();
     loop {
+        let next = if author_ready {
+            "Add a sign-in account if needed, then save to the draft."
+        } else {
+            "Set the name and email that will appear on your commits."
+        };
+        let subtitle = format!("{next} Folder: {}", root.display());
         let author = if author_ready {
             format!("{} <{}>", route.name, route.email)
         } else {
@@ -1063,14 +1101,17 @@ fn edit_route(
         };
         let nodes = vec![
             (
-                Row::new("Git author identity", format!("Current author: {author}")),
+                Row::new(
+                    "Git author identity",
+                    format!("Commit name and email: {author}. This does not sign you in."),
+                ),
                 RouteNode::Author,
             ),
             (
                 Row::new(
                     "Provider accounts",
                     format!(
-                        "Optional HTTPS credential routing; {} configured.",
+                        "Optional sign-in accounts for HTTPS pull and push; {} configured.",
                         route.accounts.len()
                     ),
                 ),

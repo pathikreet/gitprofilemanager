@@ -36,7 +36,8 @@ Run `gpm state` to find or select an existing history. The default is `~/Library
 2. If prompted to **Reconcile Git configuration** and you have existing directory rules, choose **Keep original settings in place (recommended)**. To register an existing rule without re-entering its identity, use [Adopt an existing profile](#adopt-an-existing-profile) below.
 3. Open **Profile: work → Add or register a directory** and enter its root, such as `~/Projects/Company`. No folder is preselected and no repositories are moved. Use separate roots for separate profiles; nested roots in the same profile can override identity or a host's account.
 4. Open **Git author identity** and choose the name and email that will appear on your **commits**. To select a login for **HTTPS Git**, open **Provider accounts → Add provider account** for each host. Enter just the hostname (no `https://`) and put your username in **Provider account name (login identity)**, never a password or token.
-5. Choose **Save directory to draft → Review all profiles and apply** and approve the plan. Drafts alone don't change config. Run `gpm list` to confirm the new roots, identities, and enrolled hosts.
+
+5. Choose **Save directory to draft → Review changes → Apply changes**. Drafts alone don't change config. Run `gpm list` to confirm the new roots, identities, and enrolled hosts.
 
 In the setup tree, use **Up/Down** to select a row, **Left/Right** to fold or expand a profile, and **Enter** to open a row. **Esc** goes back. Use `gpm setup --plain` for numbered prompts and copyable output.
 
@@ -78,7 +79,7 @@ Use this when work has GitHub Enterprise Server and GitHub Enterprise Cloud logi
 
    For Bash, use `source /dev/fd/3 3<<<"$(gpm setup-shell)"`. If you already ran plain `gpm setup`, follow its **ACTION REQUIRED** `source` instruction after approving the launcher.
 
-2. Choose **Reconcile GitHub CLI configuration → Use a separate GitHub CLI login for a profile → personal**. Choose **Review all profiles and apply**, then approve the separate shell launcher prompt. Adding an account under **Provider accounts** does not do this.
+2. Choose **Reconcile GitHub CLI configuration → Use a separate GitHub CLI login for a profile → personal**. Choose **Review changes**, apply them, then approve the separate shell launcher prompt. Adding an account under **Provider accounts** does not do this.
 3. Run `type -a gh` in the same terminal. The `gitprofilemanager-gh-bin/gh` launcher must be first. **Don't sign in until it is**; if the real binary or an alias wins, the command can bypass the profile. If you declined launcher activation, rerun setup and review/apply again, even if the profile settings are already saved.
 4. If personal is already active globally, switch global `gh` back to work. Use the **real** binary's path from `type -a gh`, not the launcher. Set the example values below to your real binary, Cloud hostname, and work login:
 
@@ -359,6 +360,8 @@ Use `--preview` to inspect existing Git configuration without opening the wizard
 
 ##### Walk through the setup tree
 
+The **Next** prompt tells you what still needs attention, and **Draft only** shows how many profiles and folders are in the draft. Use **Profiles and folders** to edit where each profile applies, **Git and GitHub settings** for global configuration and login choices, and **Review and finish** to inspect and approve the changes. A new profile opens with **Add or register a directory** selected unless setup finds an existing Git profile you can reuse.
+
 Use **Up/Down** or `k`/`j` to select a row, **Enter** to open it, and **Left/Right** to fold or expand profiles. **Home/End** jump to the beginning or end, **?** reads full row details, and **Esc** goes back. In a field, **Ctrl+U** clears the prefilled value. In plain mode, enter `0` to go back in a menu or `:back` in a field.
 
 1. **Reconcile Git configuration** if setup finds an unmanaged global config. If it detects existing `includeIf` directory rules, choose **Keep original settings in place (recommended)**. This leaves your original file contents and rule order intact and adds `gpm` routes after them. For other cases, you can archive the original intact and keep its settings global, or explicitly restrict it to work roots. Cancel if you don't want to apply any of those choices.
@@ -370,7 +373,7 @@ Use **Up/Down** or `k`/`j` to select a row, **Enter** to open it, and **Left/Rig
 5. Choose **Save directory to draft**. You can add another directory or go back to the setup tree and choose **Add profile**. Profile names use lowercase ASCII letters, digits, hyphens, or underscores, up to 48 characters.
 
 6. Open **Reconcile GitHub CLI configuration** if you want to [move or set up a separate login](#profile-aware-gh). The default keeps the global config as-is.
-7. Choose **Review all profiles and apply**. Scroll through the changes, press **Enter** to continue to the separate approval screen, and choose **Apply revision**. Going back keeps staged routes. **Discard this profile's draft changes** restores a saved profile or removes a new draft profile. **Cancel setup** leaves Git and GitHub CLI configuration unchanged.
+7. Choose **Review changes**. Scroll through the changes, press **Enter** to continue to the separate approval screen, and choose **Apply changes**. Going back keeps staged routes. **Discard this profile's draft changes** restores a saved profile or removes a new draft profile. **Cancel setup** leaves Git and GitHub CLI configuration unchanged.
 
 For example, to set up work and personal together, enter `~/Projects/Company` for `work`, return to **Setup tree**, choose **Add profile**, and enter `~/Projects/Side Projects` for `personal`. Review once, then run `gpm list` to see both profiles and the paths you chose. If all you need is work, don't add a second profile.
 
@@ -393,13 +396,13 @@ To edit a profile later, run `gpm setup --profile work` (replace `work` with the
 
 Run `gpm setup --preview` to see whether Git has adoptable rules. You can run it outside the directories those rules match. Then run `gpm setup --profile personal` (or omit `--profile` to start with `work`) and open **Adopt existing Git profiles**. Select each directory you want to adopt. For example, a rule pointing to `~/.gitconfig-work` is offered as `work` even when you started setup for `personal`.
 
-You don't need to re-enter the directory or author, or sign in again. Finish configuring any new profiles you want, or discard an empty draft you don't need, then select **Review all profiles and apply**. If the rule is already wired directly into the global config, adoption records it in state and adds or moves the management comment to the top if needed. If the original rules were previously moved into a globally included archive, the review shows them returning to the global file in their original order. After approval, use `gpm list` to see the adopted profile and `gpm check <repository>` to check the settings Git actually applies. For an already managed setup, `gpm setup --migrate --preview` shows the comment move without applying it or asking you to sign in again.
+You don't need to re-enter the directory or author, or sign in again. Finish configuring any new profiles you want, or discard an empty draft you don't need, then select **Review changes**. If the rule is already wired directly into the global config, adoption records it in state and adds or moves the management comment to the top if needed. If the original rules were previously moved into a globally included archive, the review shows them returning to the global file in their original order. After approval, use `gpm list` to see the adopted profile and `gpm check <repository>` to check the settings Git actually applies. For an already managed setup, `gpm setup --migrate --preview` shows the comment move without applying it or asking you to sign in again.
 
 Adoption supports direct, case-sensitive `gitdir:` directory rules with a trailing slash and a separate local config file under your home directory that defines the author name and email. It does not convert wildcard, case-insensitive, ambiguous, overlapping, indirectly included, or work-only archived rules. To preserve a rule without adopting it, choose **Keep original config and its includeIf rules in the global file** under **Reconcile Git configuration**.
 
 When adopting a profile, choose **Manage the original file in place** to let `gpm` add settings directly to the existing file. For example, adding a GitHub.com account to `work` adds a managed credential section to `~/.gitconfig-work` without replacing the existing GitHub Enterprise helper. The original `includeIf` stays in the same position, so later Git settings can still override it. The file must be user-owned, not writable by others, and referenced only once directly by the global Git config. If the file is shared or you don't want `gpm` to edit it, choose **Leave the original file untouched** to use a separate override file.
 
-For a previously adopted profile, run `gpm setup`, open **Profile: work → Take ownership of …**, and configure the account under the matching directory. Select **Review all profiles and apply** to approve the change. Any existing `gpm` override for that directory moves into the original file. Existing sign-ins are not imported as provider accounts; `gpm clone` still requires a provider account configured through `gpm`.
+For a previously adopted profile, run `gpm setup`, open **Profile: work → Take ownership of …**, and configure the account under the matching directory. Select **Review changes**, then **Apply changes** to approve it. Any existing `gpm` override for that directory moves into the original file. Existing sign-ins are not imported as provider accounts; `gpm clone` still requires a provider account configured through `gpm`.
 
 Removing the profile or rolling back to a revision before `gpm` owned the file restores its original contents and permissions. Removing the last managed profile or rolling back to the initial state also restores the original global Git config, including its manual rules. `gpm` stops rather than overwriting external edits to the adopted file.
 
@@ -418,7 +421,7 @@ Enter hostnames such as `github.com`, `github.example.com`, or `bitbucket.org` w
 
 ##### Prefer the profile and keep global Git defaults
 
-If Git uses your global name, email, or account instead of the one you set for a folder, open **`gpm setup` → Git profile priority → Prioritise profile settings**, then select **Review all profiles and apply**. This option applies to profiles whose Git config files GPM manages directly. It keeps your name, email, and managed HTTPS accounts in the same profile file (for example `~/.gitconfig-work`). If an older revision created a separate credential file, applying this change folds its settings back into the profile file.
+If Git uses your global name, email, or account instead of the one you set for a folder, open **`gpm setup` → Git profile priority → Prioritise profile settings**, then select **Review changes** and **Apply changes**. This option applies to profiles whose Git config files GPM manages directly. It keeps your name, email, and managed HTTPS accounts in the same profile file (for example `~/.gitconfig-work`). If an older revision created a separate credential file, applying this change folds its settings back into the profile file.
 
 Global defaults still apply outside the profile and to settings or hosts the profile does not override. Git's normal behavior still applies to multi-valued settings and to repository-local or command-line overrides. This option does not change ordinary `gh` logins or take ownership of borrowed files. Review any external Git changes first. **Keep current include order** stops automatic moves; use `gpm rollback` to restore an earlier order.
 
@@ -462,11 +465,11 @@ For bash, including the version built into macOS, use:
 source /dev/fd/3 3<<<"$(gpm setup-shell)"
 ```
 
-You can append the usual setup options, such as `--profile personal`, to either command. After **Review all profiles and apply**, setup shows the startup file it will update and asks for separate approval. Accept to append one marked `gh` PATH block and source that file in the current shell. No other terminal or shell is opened.
+You can append the usual setup options, such as `--profile personal`, to either command. After you apply the reviewed changes, setup shows the startup file it will update and asks for separate approval. Accept to append one marked `gh` PATH block and source that file in the current shell. No other terminal or shell is opened.
 
 If you run plain `gpm setup` instead, look for **ACTION REQUIRED** at the end. Run the displayed `source` command at the same prompt to load the updated file, then use `git` and `gh` as usual. Future shells load the file automatically. Setup honors an exported `ZDOTDIR` and distinguishes login bash from non-login bash. It won't write through symlinked startup files or edit files outside your home directory.
 
-Declining leaves your shell files untouched. You can enable it later by running setup again and selecting **Review all profiles and apply**, even if no profile settings need updating. No activation is needed if you only use the global login. Use ordinary `gh` in the activated shell.
+Declining leaves your shell files untouched. You can enable it later by running setup again and selecting **Review changes**, even if no profile settings need updating. No activation is needed if you only use the global login. Use ordinary `gh` in the activated shell.
 
 Keep typing `gh auth status`, `gh pr list`, and other `gh` commands as usual. The launcher uses the current directory, even for linked worktrees. If the profile has no local login, or the directory is outside all profiles, it uses the caller's global config. Once a profile has **any** local login, the local config is used for all hosts. `gh auth login` is the exception: in a profile set up for a separate login, it targets the profile even on the first sign-in. To sign in globally, run it from outside managed profiles. Scoped commands ask you to unset `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, or `GITHUB_ENTERPRISE_TOKEN` rather than letting it override the profile account.
 
