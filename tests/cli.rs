@@ -6,16 +6,28 @@ fn global_plain_mode_and_redirected_reports_keep_script_output() -> Result<()> {
         ("list", b"No managed profiles.\n".as_slice()),
         ("history", b"initial (protected baseline)\n".as_slice()),
     ] {
-        for args in [
-            vec![command],
-            vec!["--plain", command],
-            vec![command, "--plain"],
-        ] {
-            let output = cli(&home, &args)?;
-            assert!(output.status.success());
-            assert_eq!(output.stdout, expected);
-            assert!(output.stderr.is_empty());
-        }
+        let output = cli(&home, &[command])?;
+        assert!(output.status.success());
+        assert_eq!(output.stdout, expected);
+        assert!(output.stderr.is_empty());
+    }
+
+    for (list, history) in [
+        (["--plain", "list"], ["--plain", "history"]),
+        (["list", "--plain"], ["history", "--plain"]),
+    ] {
+        let output = cli(&home, &list)?;
+        assert!(output.status.success() && output.stderr.is_empty());
+        let listing = String::from_utf8(output.stdout)?;
+        assert!(listing.starts_with("No managed profiles\n"));
+        assert!(listing.contains("Run `gpm setup` to create a profile and add a folder."));
+        let output = cli(&home, &history)?;
+        assert!(output.status.success() && output.stderr.is_empty());
+
+        let history = String::from_utf8(output.stdout)?;
+        assert!(history.starts_with("No saved revisions\n"));
+        assert!(history.contains("Original Git configuration (protected baseline)"));
+        assert!(!history.contains("gpm rollback"));
     }
     let preview = cli(&home, &["setup", "--plain", "--preview"])?;
     assert!(preview.status.success());
@@ -102,6 +114,407 @@ fn write_manifest(dir: &Path, mut manifest: serde_json::Value) -> Result<Vec<u8>
     fs::write(&path, &bytes)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(bytes)
+}
+
+const EARLIER_GIT_CONFIG: &str = "[user]\n\tname = Earlier Author\n";
+const CURRENT_GIT_CONFIG: &str = "[user]\n\tname = Current Author\n";
+
+fn write_rollback_history(home: &Path) -> Result<Vec<u8>> {
+    let global = home.join(".gitconfig");
+
+    let image =
+        |config: &str| serde_json::json!({"File": {"mode": 0o600, "bytes": config.as_bytes()}});
+    let revision = |id, config| {
+        serde_json::json!({
+            "id": id, "profiles": {"entries": {}, "archive": null}, "files": {(global.to_str().unwrap()): image(config)},
+        })
+    };
+    fs::write(&global, CURRENT_GIT_CONFIG)?;
+    fs::set_permissions(&global, fs::Permissions::from_mode(0o600))?;
+    write_manifest(
+        &home.join("state"),
+        serde_json::json!({
+            "schema": 1,
+            "global": global,
+            "baseline": {(global.to_str().unwrap()): image("[user]\n\tname = Original Author\n")},
+            "revisions": [revision(1, "[user]\n\tname = First Author\n"), revision(4, EARLIER_GIT_CONFIG), revision(7, CURRENT_GIT_CONFIG)],
+            "pending": null,
+            "ledger": {"total_bytes": 0, "revisions": {}},
+        }),
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn plain_colors_follow_each_output_stream_and_terminal_preferences() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let exe = Path::new(env!("CARGO_BIN_EXE_gpm"));
+    let state = home.join("state");
+    write_rollback_history(&home)?;
+    let terminal = |term: &str, no_color: bool, args: &[&str]| -> Result<Output> {
+        let mut script = command(Path::new("/usr/bin/script"), &home);
+        script
+            .args(["-q", "/dev/null"])
+            .arg(exe)
+            .arg("--state-dir")
+            .arg(&state)
+            .arg("--plain")
+            .args(args)
+            .env("TERM", term);
+        if no_color {
+            script.env("NO_COLOR", "1");
+        }
+        Ok(script.output()?)
+    };
+
+    for (term, no_color, color) in [
+        ("xterm-256color", false, true),
+        ("xterm-256color", true, false),
+        ("dumb", false, false),
+    ] {
+        for (args, text) in [
+            (&["list"][..], "No managed profiles"),
+            (&["rollback", "--preview"], "Proposed revision: 8"),
+            (&["state"], "Reusing state at"),
+            (&["-h"], "Usage"),
+        ] {
+            let output = terminal(term, no_color, args)?;
+            let screen = String::from_utf8(output.stdout)?;
+            assert!(
+                output.status.success() && screen.contains(text),
+                "{args:?}: {screen:?}"
+            );
+            assert_eq!(screen.contains('\x1b'), color, "{args:?}: {screen:?}");
+        }
+    }
+
+    let script = terminal("xterm-256color", false, &["setup-shell"])?;
+    assert!(script.status.success());
+
+    assert_eq!(
+        String::from_utf8(script.stdout)?
+            .replace("\r\n", "\n")
+            .replace("^D\u{8}\u{8}", ""),
+        include_str!("../scripts/setup-shell.sh")
+    );
+
+    let redirected = home.join("help.txt");
+    let help = command(Path::new("/usr/bin/script"), &home)
+        .args([
+            "-q",
+            "/dev/null",
+            "/bin/sh",
+            "-c",
+            "output=$1; shift; exec \"$@\" > \"$output\"",
+            "sh",
+        ])
+        .arg(&redirected)
+        .arg(exe)
+        .args(["--plain", "-h"])
+        .env("TERM", "xterm-256color")
+        .env("CLICOLOR_FORCE", "1")
+        .output()?;
+    assert!(help.status.success());
+    let contents = fs::read_to_string(redirected)?;
+    assert!(contents.contains("Usage: gpm") && !contents.contains('\x1b'));
+
+    let error = terminal("xterm-256color", false, &["rollback", "99", "--preview"])?;
+    assert!(!error.status.success());
+    let error = String::from_utf8(error.stdout)?;
+    assert!(
+        error.contains('\x1b') && error.contains("That revision is not retained."),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn history_redirected_plain_lists_only_revisions() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let manifest = write_rollback_history(&home)?;
+    let output = cli(&home, &["history", "--plain"])?;
+
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{:?}",
+        output.stderr
+    );
+
+    assert_eq!(
+        output.stdout,
+        b"Revision 7 (current)\nRevision 4\nRevision 1\nOriginal Git configuration (protected baseline)\n"
+    );
+    let redirected = cli(&home, &["history"])?;
+    assert!(redirected.status.success());
+    assert_eq!(
+        redirected.stdout,
+        b"initial (protected baseline)\n1: 0 profiles\n4: 0 profiles\n7: 0 profiles\n"
+    );
+    assert_eq!(fs::read(home.join("state/manifest.json"))?, manifest);
+
+    assert_eq!(
+        fs::read_to_string(home.join(".gitconfig"))?,
+        CURRENT_GIT_CONFIG
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn run_in_terminal(home: &Path, args: &[&str], keys: &[u8]) -> Result<String> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+
+    let mut script = command(Path::new("/usr/bin/script"), home);
+    script
+        .args([
+            "-q",
+            "/dev/null",
+            "/bin/sh",
+            "-c",
+            "stty rows 26 cols 100; exec \"$@\"",
+            "sh",
+            env!("CARGO_BIN_EXE_gpm"),
+        ])
+        .args(args)
+        .arg("--state-dir")
+        .arg(home.join("state"));
+    let mut script = script
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut output = BufReader::new(script.stdout.take().unwrap());
+    let mut terminal = Vec::new();
+    let ready: &[u8] = if args.contains(&"--plain") {
+        b"or 0 to go back: "
+    } else {
+        b"\x1b[?1049h"
+    };
+    while !terminal.ends_with(ready) {
+        assert_ne!(
+            output.read_until(ready[ready.len() - 1], &mut terminal)?,
+            0,
+            "{terminal:?}"
+        );
+    }
+    script.stdin.as_mut().unwrap().write_all(keys)?;
+    output.read_to_end(&mut terminal)?;
+    assert!(script.wait()?.success(), "{terminal:?}");
+    Ok(String::from_utf8(terminal)?.replace("\r\n", "\n"))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn history_plain_shows_details_and_rollback_command_only_for_the_selection() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let manifest = write_rollback_history(&home)?;
+
+    let args = ["history", "--plain"];
+    let terminal = run_in_terminal(&home, &args, b"2\n")?;
+    let (menu, details) = terminal.split_once("or 0 to go back: ").unwrap();
+    assert!(menu.contains("1.   Revision 7 (current)"), "{menu:?}");
+    assert!(menu.contains("2.   Revision 4"), "{menu:?}");
+    assert!(!menu.contains("Profiles") && !menu.contains("gpm rollback"));
+    assert!(details.contains("\nRevision 4\n") && details.contains("Profiles (0): none"));
+
+    assert!(
+        details.contains("\n  Rollback: gpm rollback 4\n"),
+        "{details:?}"
+    );
+    assert!(!details.contains("Revision 7") && !details.contains("--initial"));
+    assert!(!terminal.contains('\x1b'));
+
+    let current = run_in_terminal(&home, &args, b"\n")?;
+    assert!(current.contains("No rollback is needed.") && !current.contains("gpm rollback"));
+    let baseline = run_in_terminal(&home, &args, b"4\n")?;
+    assert!(baseline.contains("\n  Rollback: gpm rollback --initial\n"));
+    assert_eq!(fs::read(home.join("state/manifest.json"))?, manifest);
+    assert_eq!(
+        fs::read_to_string(home.join(".gitconfig"))?,
+        CURRENT_GIT_CONFIG
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn history_tui_restores_selected_revision_only_after_approval() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let manifest = write_rollback_history(&home)?;
+    let global = home.join(".gitconfig");
+    let state = home.join("state");
+
+    let canceled = run_in_terminal(&home, &["history"], b"j\r\r\r\x1b")?;
+    assert!(canceled.contains("Cancel rollback"), "{canceled:?}");
+    assert_eq!(fs::read_to_string(&global)?, CURRENT_GIT_CONFIG);
+    assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
+
+    let external = "[user]\n\tname = Externally Changed Author\n";
+    fs::write(&global, external)?;
+
+    let blocked = run_in_terminal(&home, &["history"], b"j\r\r\x1b")?;
+    assert!(blocked.contains(".gitconfig"), "{blocked:?}");
+    assert!(!blocked.contains("Cancel rollback"));
+    assert_eq!(fs::read_to_string(&global)?, external);
+    assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
+
+    fs::write(&global, CURRENT_GIT_CONFIG)?;
+
+    let approved = run_in_terminal(&home, &["history"], b"j\r\rj\r")?;
+    assert!(approved.contains("Configuration applied."), "{approved:?}");
+    assert_eq!(fs::read_to_string(&global)?, EARLIER_GIT_CONFIG);
+
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.join("manifest.json"))?)?;
+    let revisions = stored["revisions"].as_array().unwrap();
+    let ids = revisions
+        .iter()
+        .map(|revision| revision["id"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [1, 4, 7, 8]);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn rollback_tui_distinguishes_preview_no_change_and_restore() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let manifest = write_rollback_history(&home)?;
+    let global = home.join(".gitconfig");
+
+    let preview = run_in_terminal(&home, &["rollback", "--preview"], b"\r")?;
+    assert!(preview.contains("Rollback / Preview"), "{preview:?}");
+    assert!(preview.contains(".gitconfig"), "{preview:?}");
+    assert!(!preview.contains("Cancel rollback"));
+    let unchanged = run_in_terminal(&home, &["rollback", "7"], b"\r")?;
+    assert!(
+        unchanged.contains("Rollback / Nothing to change"),
+        "{unchanged:?}"
+    );
+    assert!(!unchanged.contains("Cancel rollback"));
+    assert_eq!(fs::read_to_string(&global)?, CURRENT_GIT_CONFIG);
+    assert_eq!(fs::read(home.join("state/manifest.json"))?, manifest);
+
+    let restored = run_in_terminal(&home, &["rollback"], b"\rj\r")?;
+    assert!(
+        restored.contains("Rollback / Review changes"),
+        "{restored:?}"
+    );
+    assert!(restored.contains("Cancel rollback"), "{restored:?}");
+    assert_eq!(fs::read_to_string(&global)?, EARLIER_GIT_CONFIG);
+    let baseline = run_in_terminal(&home, &["rollback", "--initial"], b"\rj\r")?;
+    assert!(
+        baseline.contains("Rollback / Review changes"),
+        "{baseline:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(global)?,
+        "[user]\n\tname = Original Author\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn list_plain_groups_saved_folders_without_changing_redirected_list() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let global = home.join(".gitconfig");
+    let state = home.join("state");
+    let personal = home.join("personal");
+    let client = home.join("work client");
+    let lab = home.join("work lab");
+
+    let route = |name, accounts| serde_json::json!({"name": name, "email": "author@example.test", "accounts": accounts});
+    let manifest = write_manifest(
+        &state,
+        serde_json::json!({
+            "schema": 1,
+            "global": global,
+            "baseline": {},
+            "revisions": [{
+                "id": 1,
+                "profiles": {"entries": {
+                    "personal": {
+                        "routes": {(personal.to_str().unwrap()): route("Personal Author", serde_json::json!({}))},
+                    },
+                    "work": {
+                        "default_branch": "main",
+                        "gh_isolated": true,
+                        "routes": {
+                            (client.to_str().unwrap()): route("Client Author", serde_json::json!({
+                                "github.com": {"user": "client-login", "method": "keychain"}
+                            })),
+                            (lab.to_str().unwrap()): route("Lab Author", serde_json::json!({})),
+                        },
+                    },
+                }, "archive": null},
+                "files": {(global.to_str().unwrap()): "Missing"},
+            }],
+            "pending": null,
+            "ledger": {"total_bytes": 0, "revisions": {}},
+        }),
+    )?;
+
+    let plain = cli(&home, &["list", "--plain"])?;
+    assert!(plain.status.success() && plain.stderr.is_empty());
+    let listing = String::from_utf8(plain.stdout)?;
+    assert!(listing.starts_with("Saved settings (read-only)\n  2 profiles, 3 folders\n"));
+
+    let (personal_section, work_section) =
+        listing.split_once("\nProfile: work (2 folders)\n").unwrap();
+    assert!(personal_section.contains("\nProfile: personal (1 folder)\n"));
+    assert!(personal_section.contains("No separate login configuration"));
+    assert!(!personal_section.contains("client-login"));
+    assert!(work_section.contains("A separate login configuration is enabled"));
+    assert_eq!(
+        work_section
+            .matches("Default branch for new repositories: main")
+            .count(),
+        1
+    );
+    let (client_section, lab_section) = work_section
+        .split_once(&format!("  Folder: {}\n", lab.display()))
+        .unwrap();
+    assert!(client_section.contains(&format!(
+        "  Folder: {}\n    Commit author: Client Author",
+        client.display()
+    )));
+    assert!(client_section.contains("github.com: client-login (macOS Keychain)"));
+    assert!(lab_section.contains("Git HTTPS accounts: none saved for this folder"));
+    assert!(lab_section.contains("Run `gpm check` in a checkout"));
+    assert!(!lab_section.contains("client-login"));
+    assert!(!listing.contains('\x1b'));
+
+    let redirected = cli(&home, &["list"])?;
+    assert!(redirected.status.success() && redirected.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(redirected.stdout)?,
+        format!(
+            "personal  {}\n  author: Personal Author <author@example.test>\nwork  {}\n  author: Client Author <author@example.test>\n  initial branch: main\n  github.com: client-login (macOS Keychain)\nwork  {}\n  author: Lab Author <author@example.test>\n  initial branch: main\n",
+            personal.display(),
+            client.display(),
+            lab.display(),
+        )
+    );
+
+    assert!(!global.exists());
+    let config = "[user]\n\tname = Changed outside GPM\n";
+    fs::write(&global, config)?;
+    let drifted = cli(&home, &["list", "--plain"])?;
+    assert!(drifted.status.success());
+    assert_eq!(drifted.stdout, listing.as_bytes());
+    let warning = String::from_utf8(drifted.stderr)?;
+    assert!(warning.starts_with("[Drift Detected]"));
+    assert!(warning.contains("gpm setup --preview"));
+    assert_eq!(fs::read_to_string(global)?, config);
+    assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
+    Ok(())
 }
 
 #[test]
@@ -388,6 +801,32 @@ fn help_version_and_runtime_errors_use_gpm_name() -> Result<()> {
     let short_help = cli(&home, &["-h"])?;
     assert!(short_help.status.success());
     assert_eq!(short_help.stdout, help.stdout);
+
+    let setup_shell_desc = help_text
+        .lines()
+        .find(|line| line.trim_start().starts_with("setup-shell "))
+        .expect("setup-shell command in top-level help");
+
+    assert!(setup_shell_desc.contains("profile-aware GitHub CLI (gh)"));
+    assert!(setup_shell_desc.contains("source <(gpm setup-shell)"));
+    let shell_help = cli(&home, &["setup-shell", "-h"])?;
+    assert!(shell_help.status.success() && shell_help.stderr.is_empty());
+    let shell_help = String::from_utf8(shell_help.stdout)?;
+    assert!(shell_help.contains("alone only prints the script"));
+    assert!(shell_help.contains("fall back to your global login"));
+    assert!(shell_help.contains("source <(gpm setup-shell)"));
+    assert!(shell_help.contains(r#"source /dev/fd/3 3<<<"$(gpm setup-shell)""#));
+
+    let migrate_desc = help_text
+        .lines()
+        .find(|line| line.trim_start().starts_with("migrate-install "))
+        .expect("migrate-install command in top-level help");
+    assert!(migrate_desc.contains("after moving or switching gpm installations"));
+    let migrate_help = cli(&home, &["migrate-install", "-h"])?;
+    assert!(migrate_help.status.success() && migrate_help.stderr.is_empty());
+    let migrate_help = String::from_utf8(migrate_help.stdout)?;
+    assert!(migrate_help.contains("new copy's full path"));
+    assert!(migrate_help.contains(r#""$HOME/.local/bin/gpm" migrate-install --preview"#));
     let version = cli(&home, &["--version"])?;
     assert!(version.status.success());
     assert_eq!(
@@ -933,7 +1372,8 @@ fn credential_routing_preflight_is_checkout_scoped_and_advisory() -> Result<()> 
     for (no_color, plain, term, colored) in [
         (false, false, "xterm-256color", true),
         (true, false, "xterm-256color", false),
-        (false, true, "xterm-256color", false),
+        (false, true, "xterm-256color", true),
+        (true, true, "xterm-256color", false),
         (false, false, "dumb", false),
     ] {
         let mut script = with_env(Path::new("/usr/bin/script"), &child, true);
@@ -950,7 +1390,12 @@ fn credential_routing_preflight_is_checkout_scoped_and_advisory() -> Result<()> 
         let terminal = String::from_utf8(result.stdout)?.replace("\r\n", "\n");
         assert_eq!(
             terminal.contains("\x1b[91;1;5m[Credential Routing]\x1b[0m"),
-            colored,
+            colored && !plain,
+            "{terminal:?}"
+        );
+        assert_eq!(
+            terminal.contains("\x1b[91;1m[Credential Routing]\x1b[0m"),
+            colored && plain,
             "{terminal:?}"
         );
         assert_eq!(terminal.contains('\x1b'), colored);
@@ -1010,6 +1455,54 @@ fn credential_routing_preflight_is_checkout_scoped_and_advisory() -> Result<()> 
         let report = screen.find("Git author identity").expect(screen);
         let warning = screen.find("github.com:").expect(screen);
         assert_eq!(warning < report, rows == "24", "{screen:?}");
+        assert!(!terminal.contains("sentinel-helper-do-not-print"));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            process::Stdio,
+        };
+
+        let mut script = with_env(Path::new("/usr/bin/script"), &personal_repo, true)
+            .args([
+                "-q",
+                "/dev/null",
+                "/bin/sh",
+                "-c",
+                "stty rows 26 cols 100; exec \"$@\"",
+                "sh",
+            ])
+            .arg(&exe)
+            .arg("list")
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut terminal = Vec::new();
+        let mut output = BufReader::new(script.stdout.take().unwrap());
+        while !terminal.ends_with(b"\x1b[?1049h") {
+            assert_ne!(output.read_until(b'h', &mut terminal)?, 0, "{terminal:?}");
+        }
+        script.stdin.as_mut().unwrap().write_all(b"j\r\r\x1b")?;
+        output.read_to_end(&mut terminal)?;
+        assert!(script.wait()?.success());
+
+        let terminal = String::from_utf8(terminal)?;
+
+        assert!(
+            terminal.contains("Profiles: 2 | Folders: 2"),
+            "{terminal:?}"
+        );
+        assert!(terminal.contains("~/personal"), "{terminal:?}");
+        assert!(
+            terminal.contains("Configured Git HTTPS accounts"),
+            "{terminal:?}"
+        );
+        assert!(terminal.contains("GitHub CLI (gh)"), "{terminal:?}");
+        assert!(terminal.contains("personal-login"), "{terminal:?}");
+        assert!(!terminal.contains("work-login"), "{terminal:?}");
         assert!(!terminal.contains("sentinel-helper-do-not-print"));
     }
     assert_eq!(fs::read_to_string(&global)?, baseline);

@@ -26,7 +26,7 @@ pub fn warn(findings: &[String], plain: bool) {
         return;
     }
 
-    let color = !plain && terminal::stderr_supports_color();
+    let color = terminal::stderr_supports_color();
 
     let columns = io::stderr().is_terminal().then(|| {
         crossterm::terminal::size()
@@ -35,13 +35,20 @@ pub fn warn(findings: &[String], plain: bool) {
             .map_or(80, |(columns, _)| (columns - 1).min(100))
     });
 
-    eprint!("{}", banner(findings, color, columns.map(usize::from)));
+    eprint!(
+        "{}",
+        banner(findings, color, !plain, columns.map(usize::from))
+    );
 }
 
-fn banner(findings: &[String], color: bool, columns: Option<usize>) -> String {
+fn banner(findings: &[String], color: bool, blink: bool, columns: Option<usize>) -> String {
     let width = columns.unwrap_or(72);
     let (heading, border, reset) = if color {
-        ("\x1b[91;1;5m", "\x1b[91m", "\x1b[0m")
+        (
+            if blink { "\x1b[91;1;5m" } else { "\x1b[91;1m" },
+            "\x1b[91m",
+            "\x1b[0m",
+        )
     } else {
         ("", "", "")
     };
@@ -377,11 +384,13 @@ mod tests {
 
     #[test]
     fn narrow_banner_wraps_findings_without_losing_their_separation() {
+
         let rendered = banner(
             &[
                 "Git HTTPS: another helper can run first.".into(),
                 "GitHub CLI: verify the selected login.".into(),
             ],
+            false,
             false,
             Some(26),
         );

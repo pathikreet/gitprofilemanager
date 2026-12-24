@@ -15,7 +15,7 @@ use crate::{
     gh_cli::{self, ConfigMove},
     profiles::{self, Account, Archive, Method, Profiles, Route},
     state::{Plan, Store},
-    ui::{Cancelled, Row, Selection, Ui},
+    ui::{Cancelled, MenuLayout, Row, Selection, Ui},
 };
 
 #[derive(Clone, Copy)]
@@ -116,7 +116,11 @@ pub fn wizard(
         Ok(Some(plan)) => Ok(Some(plan)),
         Err(error) if !error.is::<Cancelled>() => Err(error),
         Ok(None) | Err(_) => {
-            println!("Setup canceled; Git configuration was not changed.");
+            println!(
+                "{}",
+                terminal::Tone::Warning
+                    .stdout("Setup canceled; Git configuration was not changed.")
+            );
             Ok(None)
         }
     }
@@ -176,7 +180,14 @@ impl<'a> Draft<'a> {
             );
 
             let previous = selected.clone();
-            match ui.menu("Setup / Configure profiles", &status, &rows, index, true)? {
+
+            match ui.menu(
+                "Setup / Configure profiles",
+                &status,
+                &rows,
+                index,
+                MenuLayout::SetupTree,
+            )? {
                 Selection::Back => selected = SetupNode::Cancel,
                 Selection::Fold(index) => {
                     if let SetupNode::Profile(name) = &nodes[index] {
@@ -1251,7 +1262,7 @@ fn edit_accounts(ui: &mut Ui, accounts: &mut BTreeMap<String, Account>) -> Resul
             "Optional HTTPS account selection. Never enter a password or token here.",
             &rows,
             selected,
-            false,
+            MenuLayout::Choices,
         )?
         else {
             return Ok(());
@@ -1325,7 +1336,8 @@ fn choose_node<T>(
     selected: usize,
 ) -> Result<Option<(usize, T)>> {
     let (rows, nodes): (Vec<_>, Vec<_>) = nodes.into_iter().unzip();
-    match ui.menu(title, subtitle, &rows, selected, false)? {
+
+    match ui.menu(title, subtitle, &rows, selected, MenuLayout::Choices)? {
         Selection::Open(index) => Ok(Some((
             index,
             nodes

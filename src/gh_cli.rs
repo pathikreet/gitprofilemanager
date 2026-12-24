@@ -23,6 +23,7 @@ use crate::{
         paths::{self, Paths},
         process,
         shell::InteractiveShell,
+        terminal::Tone,
     },
     profiles::{Profiles, validate_name},
     ui::{Cancelled, Ui},
@@ -69,7 +70,8 @@ pub fn enable_in_shell(ui: &mut Ui, paths: &Paths) -> Result<()> {
     );
     let Some(shell) = InteractiveShell::parent(paths)? else {
         eprintln!(
-            "Profile-aware `gh` was not enabled. Run setup directly from interactive zsh or bash to configure PATH."
+            "{} Run setup directly from interactive zsh or bash to configure PATH.",
+            Tone::Warning.stderr("Profile-aware `gh` was not enabled.")
         );
         return Ok(());
     };
@@ -96,7 +98,7 @@ pub fn enable_in_shell(ui: &mut Ui, paths: &Paths) -> Result<()> {
         result => result?,
     };
     if !approved {
-        println!("Shell PATH was not changed.");
+        println!("{}", Tone::Warning.stdout("Shell PATH was not changed."));
         return Ok(());
     }
 
@@ -120,9 +122,10 @@ pub fn enable_in_shell(ui: &mut Ui, paths: &Paths) -> Result<()> {
             .context("Send the approved startup path to the current shell")?;
     } else if !already_active {
         eprintln!(
-            "\nACTION REQUIRED: Your current shell has not loaded profile-aware `gh`.\n\
+            "\n{} Your current shell has not loaded profile-aware `gh`.\n\
              Run this at your current prompt:\n  source {}\n\
              Then use `git` and `gh` as usual. No new shell is needed.\n",
+            Tone::Warning.stderr("ACTION REQUIRED:"),
             process::shell_word(startup)
         );
     }

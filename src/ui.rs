@@ -23,7 +23,10 @@ use ratatui::{
 };
 use ratatui_textarea::{CursorMove, TextArea};
 
-use crate::{common::terminal::stderr_supports_color, credential_routing::HEADING};
+use crate::{
+    common::terminal::{Tone, stderr_supports_color},
+    credential_routing::HEADING,
+};
 
 #[derive(Debug)]
 pub struct Cancelled;
@@ -73,6 +76,21 @@ pub enum Selection {
     Back,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MenuLayout {
+    Choices,
+    SetupTree,
+    ProfileTree,
+
+    History,
+}
+
+impl MenuLayout {
+    fn is_tree(self) -> bool {
+        matches!(self, Self::SetupTree | Self::ProfileTree)
+    }
+}
+
 type Screen = Terminal<CrosstermBackend<io::Stderr>>;
 
 struct Session {
@@ -120,13 +138,18 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Err(error) = self.restore() {
-            eprintln!("Could not restore the terminal: {error}");
+            eprintln!(
+                "{}: {error}",
+                Tone::Error.stderr("Could not restore the terminal")
+            );
         }
     }
 }
 
 pub struct Ui {
     session: Option<Session>,
+
+    interactive: bool,
     fullscreen: bool,
     chrome: Chrome,
 }
@@ -137,13 +160,14 @@ impl Ui {
         findings: &[String],
         action: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
+        let interactive =
+            io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal();
         let fullscreen = !plain
-            && io::stdin().is_terminal()
-            && io::stdout().is_terminal()
-            && io::stderr().is_terminal()
+            && interactive
             && env::var_os("TERM").is_some_and(|term| !term.is_empty() && term != "dumb");
         let mut ui = Self {
             session: None,
+            interactive,
             fullscreen,
             chrome: Chrome::new(fullscreen && stderr_supports_color(), findings),
         };
@@ -170,6 +194,10 @@ impl Ui {
         self.fullscreen
     }
 
+    pub fn is_interactive(&self) -> bool {
+        self.interactive
+    }
+
     pub fn report(&mut self, title: &str, lines: &[String], warnings: &[String]) -> Result<()> {
         if self.fullscreen {
             let body = warnings
@@ -185,10 +213,16 @@ impl Ui {
             }
         } else {
             for warning in warnings {
-                eprintln!("{warning}");
+                eprintln!("{}", Tone::Warning.stderr(warning));
             }
+            let mut first = true;
             for line in lines {
-                println!("{line}");
+                if first && !line.trim().is_empty() {
+                    println!("{}", Tone::Heading.stdout(line));
+                    first = false;
+                } else {
+                    println!("{line}");
+                }
             }
         }
         Ok(())
@@ -197,19 +231,23 @@ impl Ui {
     pub fn sectioned_report(
         &mut self,
         title: &str,
-        sections: &[(&str, Vec<String>)],
+        sections: &[(impl AsRef<str>, Vec<String>)],
         warnings: &[String],
     ) -> Result<()> {
-        let sections = sections.iter().filter(|(_, lines)| !lines.is_empty());
         if !self.fullscreen {
             for warning in warnings {
-                eprintln!("{}", display(warning));
+                eprintln!("{}", Tone::Warning.stderr(display(warning)));
             }
-            for (index, (heading, lines)) in sections.enumerate() {
+            for (index, (heading, lines)) in sections
+                .iter()
+                .filter(|(_, lines)| !lines.is_empty())
+                .enumerate()
+            {
                 if index > 0 {
                     println!();
                 }
-                println!("{}", display(heading));
+
+                println!("{}", Tone::Heading.stdout(display(heading.as_ref())));
                 for line in lines {
                     println!("  {}", display(line));
                 }
@@ -217,27 +255,20 @@ impl Ui {
             return Ok(());
         }
 
-        let heading_style = self.chrome.accent.add_modifier(Modifier::BOLD);
-        let mut body: Vec<_> = warnings
-            .iter()
-            .map(|warning| Line::styled(display(warning), heading_style))
-            .collect();
-        for (heading, lines) in sections {
-            if !body.is_empty() {
-                body.push(Line::default());
-            }
-            body.push(Line::styled(display(heading), heading_style));
-
-            body.extend(
-                lines
-                    .iter()
-                    .map(|line| Line::raw(format!("  {}", display(line)))),
-            );
-        }
-        match self.show_document(title, Text::from(body), false) {
+        let body = sectioned_text(sections, warnings, self.chrome.accent);
+        match self.show_document(title, body, false) {
             Err(error) if !error.is::<Cancelled>() => Err(error),
             _ => Ok(()),
         }
+    }
+
+    pub fn review_sections(
+        &mut self,
+        title: &str,
+        sections: &[(&str, Vec<String>)],
+    ) -> Result<bool> {
+        let body = sectioned_text(sections, &[], self.chrome.accent);
+        self.show_document(title, body, true)
     }
 
     pub fn review(
@@ -267,7 +298,8 @@ impl Ui {
             .iter()
             .map(|label| Row::new(label.as_ref(), ""))
             .collect();
-        match self.menu(title, "", &rows, initial, false)? {
+
+        match self.menu(title, "", &rows, initial, MenuLayout::Choices)? {
             Selection::Open(index) => Ok(Some(index)),
             Selection::Back => Ok(None),
             Selection::Fold(_) => unreachable!("a menu without branches cannot fold"),
@@ -280,20 +312,28 @@ impl Ui {
         subtitle: &str,
         rows: &[Row],
         initial: usize,
-        tree: bool,
+        layout: MenuLayout,
     ) -> Result<Selection> {
         crate::common::terminal::require()?;
         self.start()?;
         ensure!(!rows.is_empty(), "No choices available in {title}");
         let mut index = initial.min(rows.len() - 1);
         let mut state = ListState::default();
+        let tree = layout.is_tree();
         loop {
             if let Some(session) = &mut self.session {
                 state.select(Some(index));
                 let mut page = 1;
                 session.screen.draw(|frame| {
-                    page =
-                        render_menu(frame, &self.chrome, title, subtitle, rows, &mut state, tree);
+                    page = render_menu(
+                        frame,
+                        &self.chrome,
+                        title,
+                        subtitle,
+                        rows,
+                        &mut state,
+                        layout,
+                    );
                 })?;
                 let Some(Event::Key(key)) = session.next_event(&self.chrome)? else {
                     continue;
@@ -338,8 +378,8 @@ impl Ui {
                 }
             } else {
                 eprintln!(
-                    "\nGit Profile Manager / {}\n{}",
-                    display(title),
+                    "\n{}\n{}",
+                    Tone::Heading.stderr(format_args!("Git Profile Manager / {}", display(title))),
                     if tree {
                         display_document(subtitle)
                     } else {
@@ -348,9 +388,13 @@ impl Ui {
                 );
                 for (i, row) in rows.iter().enumerate() {
                     if let Some(section) = row.section {
-                        eprintln!("\n{section}");
+                        eprintln!("\n{}", Tone::Heading.stderr(section));
                     }
-                    eprintln!("  {}. {}", i + 1, row.line());
+                    eprintln!(
+                        "  {} {}",
+                        Tone::Heading.stderr(format_args!("{}.", i + 1)),
+                        row.line()
+                    );
                     if !row.detail.is_empty() {
                         eprintln!("     {}", display(&row.detail));
                     }
@@ -373,7 +417,10 @@ impl Ui {
                 {
                     return Ok(plain_selection(rows, number - 1));
                 }
-                eprintln!("Enter a number from 0 to {}.", rows.len());
+                eprintln!(
+                    "{}",
+                    Tone::Error.stderr(format_args!("Enter a number from 0 to {}.", rows.len()))
+                );
             }
         }
     }
@@ -450,7 +497,12 @@ impl Ui {
                 }
             }
         }
-        eprintln!("\n{} / {}", display(title), display(prompt));
+
+        eprintln!(
+            "\n{} / {}",
+            Tone::Heading.stderr(display(title)),
+            display(prompt)
+        );
         loop {
             let hint = if default.is_empty() {
                 "Enter a value, or :back: ".into()
@@ -464,7 +516,12 @@ impl Ui {
             let value = if value.is_empty() { default } else { &value };
             match validate(value) {
                 Ok(()) => return Ok(Some(value.to_owned())),
-                Err(error) => eprintln!("Error: {}", display(&format!("{error:#}"))),
+
+                Err(error) => eprintln!(
+                    "{} {}",
+                    Tone::Error.stderr("Error:"),
+                    display(&format!("{error:#}"))
+                ),
             }
         }
     }
@@ -477,7 +534,7 @@ impl Ui {
         crate::common::terminal::require()?;
         self.start()?;
         let Some(session) = &mut self.session else {
-            eprintln!("\n{}\n{text}", display(title));
+            eprintln!("\n{}\n{text}", Tone::Heading.stderr(display(title)));
             return if review {
                 Ok(read_line("Continue to approval? [y/N]: ")?.eq_ignore_ascii_case("y"))
             } else {
@@ -494,7 +551,8 @@ impl Ui {
             Row::new("Go back", "Leave without taking this action."),
             Row::new(action, detail),
         ];
-        Ok(self.menu(title, detail, &rows, 0, false)? == Selection::Open(1))
+
+        Ok(self.menu(title, detail, &rows, 0, MenuLayout::Choices)? == Selection::Open(1))
     }
 }
 
@@ -620,7 +678,7 @@ fn text_field(value: &str) -> TextArea<'static> {
 }
 
 fn read_line(prompt: &str) -> Result<String> {
-    eprint!("{prompt}");
+    eprint!("{}", Tone::Heading.stderr(prompt));
     io::stderr().flush()?;
     let mut line = String::new();
     if io::stdin().read_line(&mut line)? == 0 {
@@ -635,6 +693,30 @@ fn plain_selection(rows: &[Row], index: usize) -> Selection {
     } else {
         Selection::Open(index)
     }
+}
+
+fn sectioned_text(
+    sections: &[(impl AsRef<str>, Vec<String>)],
+    warnings: &[String],
+    accent: Style,
+) -> Text<'static> {
+    let heading_style = accent.add_modifier(Modifier::BOLD);
+    let mut body: Vec<_> = warnings
+        .iter()
+        .map(|warning| Line::styled(display(warning), heading_style))
+        .collect();
+    for (heading, lines) in sections.iter().filter(|(_, lines)| !lines.is_empty()) {
+        if !body.is_empty() {
+            body.push(Line::default());
+        }
+        body.push(Line::styled(display(heading.as_ref()), heading_style));
+        body.extend(
+            lines
+                .iter()
+                .map(|line| Line::raw(format!("  {}", display(line)))),
+        );
+    }
+    Text::from(body)
 }
 
 fn display(text: &str) -> String {
@@ -770,12 +852,31 @@ fn render_menu(
     subtitle: &str,
     rows: &[Row],
     state: &mut ListState,
-    tree: bool,
+    layout: MenuLayout,
 ) -> usize {
-    let footer = if tree {
-        "Up/Down Move  |  Enter Open  |  Left/Right Fold/Expand  |  ? Details  |  Esc Back"
-    } else {
-        "Up/Down Move  |  Enter Select  |  ? Details  |  Esc Back"
+    let tree = layout.is_tree();
+    let (footer, list_title, detail_title) = match layout {
+        MenuLayout::Choices => (
+            "Up/Down Move  |  Enter Select  |  ? Details  |  Esc Back",
+            "Choices",
+            " Selected ",
+        ),
+        MenuLayout::SetupTree => (
+            "Up/Down Move  |  Enter Open  |  Left/Right Fold/Expand  |  ? Details  |  Esc Back",
+            "Setup options",
+            " About this choice ",
+        ),
+        MenuLayout::ProfileTree => (
+            "Up/Down Move  |  Enter Open  |  Left/Right Fold/Expand  |  ? Details  |  Esc Exit",
+            "Profiles and folders",
+            " Saved settings ",
+        ),
+
+        MenuLayout::History => (
+            "Up/Down Move  |  Enter to Rollback  |  ? Details  |  Esc Exit",
+            "Revisions",
+            " Revision details ",
+        ),
     };
     let accent = chrome.accent;
     let body = chrome.render(frame, title, footer);
@@ -824,12 +925,7 @@ fn render_menu(
     } else {
         (body, None)
     };
-    let list_title = format!(
-        " {}  {}/{} ",
-        if tree { "Setup options" } else { "Choices" },
-        index + 1,
-        rows.len()
-    );
+    let list_title = format!(" {list_title}  {}/{} ", index + 1, rows.len());
     let selected_style = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
     let list = if tree {
         List::new(rows.iter().enumerate().map(|(i, row)| {
@@ -858,7 +954,7 @@ fn render_menu(
     };
     frame.render_stateful_widget(list.block(panel(list_title, accent)), list_area, state);
     if let Some(area) = detail_area {
-        let detail = if tree {
+        let detail = if tree || layout == MenuLayout::History {
             let mut lines = vec![Line::styled(
                 display(&row.label),
                 Style::new().add_modifier(Modifier::BOLD),
@@ -867,7 +963,7 @@ fn render_menu(
                 if area.height >= 8 {
                     lines.push(Line::default());
                 }
-                lines.push(Line::raw(display(&row.detail)));
+                lines.extend(row.detail.lines().map(|line| Line::raw(display(line))));
             }
             Text::from(lines)
         } else if row.detail.is_empty() {
@@ -875,15 +971,10 @@ fn render_menu(
         } else {
             Text::from(format!("{}\n{}", display(&row.label), display(detail)))
         };
-        let title = if tree {
-            " About this choice "
-        } else {
-            " Selected "
-        };
         frame.render_widget(
             Paragraph::new(detail)
                 .wrap(Wrap { trim: true })
-                .block(panel(title, accent).padding(Padding::horizontal(1))),
+                .block(panel(detail_title, accent).padding(Padding::horizontal(1))),
             area,
         );
     }
@@ -983,7 +1074,7 @@ mod tests {
                 "Next: Add a folder to work.\nDraft only | Profiles: 1 | Folders: 0",
                 &rows,
                 &mut state,
-                true,
+                MenuLayout::SetupTree,
             );
         })?;
         let buffer = screen.backend().buffer();
@@ -1026,7 +1117,7 @@ mod tests {
                 "Nothing has been written.",
                 &rows,
                 &mut state,
-                true,
+                MenuLayout::SetupTree,
             );
         })?;
         let text = screen

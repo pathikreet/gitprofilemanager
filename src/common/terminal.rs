@@ -1,11 +1,53 @@
-use std::io::{self, IsTerminal};
+use std::{
+    fmt::Display,
+    io::{self, IsTerminal},
+};
 
 use anyhow::{Result, ensure};
+use crossterm::style::{Attribute, Color, ContentStyle, StyledContent};
 
 pub fn stderr_supports_color() -> bool {
-    io::stderr().is_terminal()
-        && std::env::var_os("TERM").is_some_and(|term| !term.is_empty() && term != "dumb")
+    io::stderr().is_terminal() && color_enabled()
+}
+
+pub fn stdout_supports_color() -> bool {
+    io::stdout().is_terminal() && color_enabled()
+}
+
+fn color_enabled() -> bool {
+    std::env::var_os("TERM").is_some_and(|term| !term.is_empty() && term != "dumb")
         && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+}
+
+pub enum Tone {
+    Heading,
+    Success,
+    Warning,
+    Error,
+}
+
+impl Tone {
+    pub fn stdout<T: Display>(self, text: T) -> StyledContent<T> {
+        self.style(stdout_supports_color()).apply(text)
+    }
+
+    pub fn stderr<T: Display>(self, text: T) -> StyledContent<T> {
+        self.style(stderr_supports_color()).apply(text)
+    }
+
+    fn style(self, enabled: bool) -> ContentStyle {
+        let mut style = ContentStyle::new();
+        if enabled {
+            style.foreground_color = Some(match self {
+                Self::Heading => Color::Cyan,
+                Self::Success => Color::Green,
+                Self::Warning => Color::Yellow,
+                Self::Error => Color::Red,
+            });
+            style.attributes.set(Attribute::Bold);
+        }
+        style
+    }
 }
 
 pub fn require() -> Result<()> {

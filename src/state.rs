@@ -17,6 +17,7 @@ use crate::{
         git::{self, Git},
         paths::{self, Paths, STATE_MANIFEST as MANIFEST},
         process,
+        terminal::Tone,
     },
     gh_cli::ConfigMove,
     profiles::{Profile, Profiles, Route},
@@ -912,22 +913,33 @@ impl Store {
         Ok(Some((plan, replaced)))
     }
 
+    pub fn rollback_target(
+        &self,
+        revision: Option<u64>,
+        initial: bool,
+    ) -> Result<Option<&Revision>> {
+        if initial {
+            Ok(None)
+        } else if let Some(id) = revision {
+            self.revisions()
+                .find(|revision| revision.id == id)
+                .map(Some)
+                .context("That revision is not retained. Use `history` or `rollback --initial`.")
+        } else {
+            Ok(self.revisions().rev().nth(1))
+        }
+    }
+
     pub fn rollback(&self, paths: &Paths, revision: Option<u64>, initial: bool) -> Result<Plan> {
         let current = self.current()?;
         ensure!(
             current.id > 0,
             "There are no configuration changes to roll back."
         );
-        let mut target = if initial {
-            Revision::default()
-        } else if let Some(id) = revision {
-            self.revisions()
-                .find(|revision| revision.id == id)
-                .cloned()
-                .context("That revision is not retained. Use `history` or `rollback --initial`.")?
-        } else {
-            self.revisions().rev().nth(1).cloned().unwrap_or_default()
-        };
+        let mut target = self
+            .rollback_target(revision, initial)?
+            .cloned()
+            .unwrap_or_default();
 
         if paths::portable_bin(&paths.home, &paths.exe).is_some()
             || paths.exe == Path::new(paths::LEGACY_PACKAGE_EXECUTABLE)
@@ -1237,7 +1249,10 @@ impl Drop for StateLock {
     fn drop(&mut self) {
         // A forked child can still hold the descriptor until it execs.
         if let Err(error) = self.0.unlock() {
-            eprintln!("Warning: Could not release the GitProfileManager state lock: {error}");
+            eprintln!(
+                "{} Could not release the GitProfileManager state lock: {error}",
+                Tone::Warning.stderr("Warning:")
+            );
         }
     }
 }

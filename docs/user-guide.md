@@ -296,19 +296,20 @@ gpm --version | -v
 
 In the syntax below, brackets mark optional arguments and angle brackets mark values to replace. The paths, profile names, and URLs in the examples are illustrative. Quote paths that contain spaces.
 
-In an interactive terminal, use **Page Up/Page Down** to scroll command results and **Enter** or **Esc** to close them. Use `gpm --plain <command>` for copyable text and numbered prompts, including `gpm state` and `gpm add-to-path`, or set `NO_COLOR=1` for monochrome. Redirected streams and `TERM=dumb` automatically use plain output. Read-only commands and previews never ask for approval, and `--plain` does not bypass confirmations. Installer steps remain noninteractive. `git clone` shows native progress and prompts before the completion view. `gpm setup-shell` emits its shell script as plain text in both modes.
+In an interactive terminal, use **Page Up/Page Down** to scroll command results and **Enter** or **Esc** to close them. Use `gpm --plain <command>` for text and numbered prompts instead of a full-screen view. In a color-capable terminal, headings and prompts are cyan, success messages are green, and warnings and errors remain labeled. Set `NO_COLOR=1` for monochrome, or use `TERM=dumb` for unstyled text. Each piped or redirected stream stays free of color codes, even when the other stream still goes to a terminal. Read-only commands and previews never ask for approval, and `--plain` does not bypass confirmations. Installer steps remain noninteractive. `git clone` shows Git's native output. `gpm setup-shell` always emits an unstyled shell script.
 
 | Command | Syntax | What it does |
 | --- | --- | --- |
 | [`setup`](#gpm-setup) | `gpm setup [--profile <PROFILE> \| --migrate] [--preview]` | Open the setup tree, inspect Git configuration, or migrate all saved profiles to named files. |
+| [`setup-shell`](#profile-aware-gh-details) | `source <(gpm setup-shell)` (zsh) | Set up profile-aware `gh` in the current shell. Run `gpm setup-shell -h` for the Bash example. Running `gpm setup-shell` alone only prints the script. |
 | [`list`](#gpm-list) | `gpm list` | List managed profiles, directories, author identities, and provider accounts offline. |
 | [`check`](#gpm-check) | `gpm check [<REPOSITORY>] [--network]` | Show effective Git identity and HTTPS routing. Defaults to the current directory. |
 | [`clone`](#gpm-clone) | `gpm clone <URL> <DESTINATION>` | Clone an HTTPS repository using the profile for the destination directory. |
 | [`remove`](#gpm-remove) | `gpm remove <PROFILE> [--preview]` | Remove a profile from managed Git configuration. Keep repositories unless you explicitly approve optional cleanup. |
 | [`uninstall`](#gpm-uninstall) | `gpm uninstall [--preview]` | Remove this installed copy of `gpm`; retain private state and Git data. |
-| [`history`](#gpm-history) | `gpm history` | Show retained revisions and the protected initial baseline. |
+| [`history`](#gpm-history) | `gpm history` | Browse saved revisions and review restoring an older one. |
 | [State selection](#choose-where-state-lives) | `gpm state [--state-dir <PATH>]` | Find or select the existing state shared by installed copies. |
-| [Installation migration](#switch-from-an-older-installation) | `gpm migrate-install [--preview]` | Retarget the selected history's managed helpers and launcher to this binary. |
+| [`migrate-install`](#switch-from-an-older-installation) | `gpm migrate-install [--preview]` | Reconnect your Git profiles after moving or switching GPM installations by hand. Run it from the new copy using its full path. |
 | [PATH setup](#add-the-per-user-install-to-path) | `gpm add-to-path` | Offer to add the official per-user install directory without duplicating it. |
 | [`rollback`](#gpm-rollback) | `gpm rollback [<REVISION>] [--preview]` or `gpm rollback --initial [--preview]` | Restore a previous, specific, or initial revision. |
 | [`nuke`](#gpm-nuke) | `gpm nuke [--preview]` | Restore the original Git configuration. Equivalent to `gpm rollback --initial`. |
@@ -481,7 +482,11 @@ Work and personal terminals can run `gh` concurrently without switching a shared
 gpm list
 ```
 
-List your managed profiles and their directory routes. Each route shows its author identity and any configured hosts, account names, and credential methods. It does not contact providers or print tokens.
+In an interactive terminal, `gpm list` opens a read-only browser of your saved profiles and folders. Use **Up/Down** to move, **Left/Right** to fold or expand profiles, and **Enter** on a folder to see its commit identity, configured HTTPS accounts, and GitHub CLI profile setting. Press **Esc** to go back or exit. If a configuration file changed outside `gpm`, open **Drift Detected** to see the changed path and what to do next.
+
+Use `gpm list --plain` for a text report grouped by profile. It shows the full folder paths, who commits in each folder, any saved Git HTTPS accounts, and whether a separate GitHub CLI login is enabled for the profile. For scripts, pipe or redirect `gpm list` without `--plain` to keep the original compact format. Both formats send warnings to standard error.
+
+Neither view contacts providers or prints tokens. Run `gpm check` in a checkout when you want to see what Git and GitHub CLI are actually using, rather than what was saved.
 
 #### `gpm check`
 
@@ -499,7 +504,7 @@ The **GitHub CLI (gh)** section shows the active local login for that HTTPS host
 
 From an affected checkout, commands including `gpm list` and `gpm --help` show a **[Credential Routing]** warning on stderr. It is advisory and offline: it does not sign in, modify configuration, or verify repository access. `gpm check <repository>` checks the given checkout; other commands check the current checkout, not a clone destination.
 
-The warning is printed before the full-screen TUI opens and remains in terminal scrollback after it closes. Inside the TUI, the banner stays above the command content while you scroll or navigate. On smaller terminals, it reduces to a heading; press **F2** to read the full warning and **Esc** to return. Its red heading can blink if the terminal supports it; the details stay steady. Use `NO_COLOR=1` or `gpm --plain` to disable both color and blinking.
+The warning is printed before the full-screen TUI opens and remains in terminal scrollback after it closes. Inside the TUI, the banner stays above the command content while you scroll or navigate. On smaller terminals, it reduces to a heading; press **F2** to read the full warning and **Esc** to return. Its red heading can blink if the terminal supports it; the details stay steady. With `--plain`, the heading keeps its color without blinking. Use `NO_COLOR=1` to disable both.
 
 - **Git HTTPS:** The warning compares the effective helper chain and username with the enrollment for the origin host or, if there is none, the matching settings in the adopted profile's Git config. A later reset can remove the profile's helper, or an earlier helper can supply credentials first. If your main global Git config overrides a profile GPM manages directly, the banner points you to **`gpm setup` → Git profile priority → Prioritise profile settings**. For other Git conflicts, run `gpm setup --preview` to review the configuration. `gpm clone` can route the initial managed HTTPS clone, but does not fix credentials for later `git pull` or `git push`.
 - **GitHub CLI:** Ordinary `gh` commands do not use Git's helper chain. The warning compares the active login with the enrolled GitHub CLI account or, if there is none, the login in the profile's isolated `gh` config for the origin host. It does not infer a login from another host or from the Git author identity. Run `type -a gh` and `gh auth status --hostname <host>` inside the checkout to check the launcher and login. A token override is reported by variable name only. The diagnostic uses executable lookup on `PATH`; it cannot see your shell's aliases or functions.
@@ -557,9 +562,14 @@ Uninstall keeps your private state and rollback history, Git configuration, repo
 
 ```sh
 gpm history
+gpm history --plain
 ```
 
-List retained revision numbers and the protected initial baseline without changing anything. Use a listed number with `gpm rollback`. Older revisions may be pruned to keep stored state below 100 MB, but the original baseline is retained.
+In an interactive terminal, `gpm history` shows saved revisions newest first, marks the current one, and shows the profile names and folder count for each. Use **Up/Down** to select a revision. Press **Enter** on an older revision or the protected original configuration to review what would change. Continue to approval and choose **Restore configuration** to apply it, or press **Esc** to return without changing anything.
+
+An approved restore creates a new revision. If Git settings changed outside `gpm`, review them with `gpm setup --preview` and reconcile them in `gpm setup` before restoring from history.
+
+`gpm history --plain` starts with just the revision list. In a terminal, type the menu number next to a revision and press **Enter** to see its details and the command to roll back to it. This does not apply the rollback. If output is redirected, `--plain` lists the revisions without prompting; omit `--plain` to keep the original compact format for scripts. Older revisions may be pruned to keep stored state below 100 MB, but the original baseline is retained.
 
 #### `gpm rollback`
 
@@ -570,6 +580,8 @@ gpm rollback 2
 ```
 
 With no revision number, `rollback` targets the previous retained revision, or the initial baseline if there isn't an earlier retained revision. For a numbered rollback, replace `2` with a number shown by `gpm history`. A preview does not apply the plan. Rerun the same command without `--preview` to review and approve the restoration. `--initial` targets the protected baseline and cannot be combined with a revision number.
+
+In the full-screen review, check the current and target revisions, the profiles that will remain, and the planned file changes. Press **Enter** to continue to the approval screen. **Cancel rollback** is selected by default; choose **Restore configuration** to apply the plan as a new revision. If the selected configuration is already in effect, there's nothing to approve.
 
 #### `gpm nuke`
 

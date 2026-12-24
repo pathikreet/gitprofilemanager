@@ -21,10 +21,22 @@ mod uninstall;
 
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
+use clap::{
+    ColorChoice, CommandFactory, Parser, Subcommand,
+    builder::styling::{AnsiColor, Styles},
+    error::ErrorKind,
+};
+
+use common::terminal::{self, Tone};
 
 #[derive(Parser)]
 #[command(name = env!("CARGO_BIN_NAME"), version, about, disable_version_flag = true)]
+#[command(
+    styles = Styles::styled()
+        .header(AnsiColor::Cyan.on_default().bold())
+        .usage(AnsiColor::Cyan.on_default().bold())
+        .literal(AnsiColor::Cyan.on_default())
+)]
 struct Cli {
     /// Print version.
     #[arg(short = 'v', short_alias = 'V', long, action = clap::ArgAction::Version)]
@@ -56,7 +68,16 @@ enum Operation {
         #[arg(long, conflicts_with = "profile")]
         migrate: bool,
     },
-    /// Supply the setup script to source from the current zsh or bash.
+
+    /// Set up profile-aware GitHub CLI (gh) with source <(gpm setup-shell) (zsh).
+    #[command(
+        after_help = r#"Running `gpm setup-shell` alone only prints the script. Source it to start
+setup. Once you approve the launcher, `gh` can use the current folder's
+profile login or fall back to your global login. No shell restart is needed.
+
+zsh:  source <(gpm setup-shell)
+bash: source /dev/fd/3 3<<<"$(gpm setup-shell)""#
+    )]
     SetupShell,
     /// List configured profiles and routes without contacting providers.
     List,
@@ -95,13 +116,24 @@ enum Operation {
         #[arg(long)]
         preview: bool,
     },
-    /// Show retained revision numbers.
+
+    /// Browse saved Git settings and choose a revision to restore in the terminal.
     History,
     /// Find and select the existing state shared by installed copies.
     State,
-    /// Move the selected history's managed helpers to this installation.
+
+    /// Reconnect your Git profiles after moving or switching gpm installations.
+    #[command(
+        after_help = r#"The installers do this automatically. If you moved or switched copies by
+hand, run this command using the new copy's full path. It points managed Git
+credential helpers and the profile-aware `gh` launcher to that copy, without
+moving your saved profiles, credentials, or rollback history.
+
+Preview first: "$HOME/.local/bin/gpm" migrate-install --preview
+To apply, run the same command without --preview."#
+    )]
     MigrateInstall {
-        /// Show which managed references would change without writing them.
+        /// Preview the switch without changing configuration.
         #[arg(long)]
         preview: bool,
     },
@@ -152,7 +184,18 @@ fn main() -> ExitCode {
             ) {
                 warn_before_cli_display(&args);
             }
-            error.exit();
+
+            let supports_color = if error.use_stderr() {
+                terminal::stderr_supports_color()
+            } else {
+                terminal::stdout_supports_color()
+            };
+            let color = if supports_color {
+                ColorChoice::Auto
+            } else {
+                ColorChoice::Never
+            };
+            error.with_cmd(&Cli::command().color(color)).exit();
         }
     };
 
@@ -225,6 +268,7 @@ fn warn_before_cli_display(args: &[std::ffi::OsString]) {
                 .map(PathBuf::as_path),
             target.map(PathBuf::as_path),
         );
+
         credential_routing::warn(&findings, matches.get_flag("plain"));
     }
 }
@@ -234,11 +278,14 @@ fn report(result: anyhow::Result<()>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
 
         Err(error) if error.is::<ui::Cancelled>() => {
-            eprintln!("Command canceled.");
+            eprintln!("{}", Tone::Warning.stderr("Command canceled."));
             ExitCode::from(130)
         }
         Err(error) => {
-            eprintln!("{}: {error:#}", env!("CARGO_BIN_NAME"));
+            eprintln!(
+                "{} {error:#}",
+                Tone::Error.stderr(concat!(env!("CARGO_BIN_NAME"), ":"))
+            );
             ExitCode::FAILURE
         }
     }
