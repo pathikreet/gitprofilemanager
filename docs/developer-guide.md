@@ -59,7 +59,8 @@ To exercise reconciliation, start a separate sandbox with a sample global config
 | --- | --- |
 | [main.rs](../src/main.rs) | Clap declarations, top-level dispatch, exit codes, and the hidden Git credential-helper entry point. |
 | [app.rs](../src/app.rs) | Command orchestration: inspect, dispatch, commit, and report. |
-| [setup.rs](../src/setup.rs) | Setup tree, in-memory profile drafts, required route steps, and combined review. |
+| [setup.rs](../src/setup.rs) | Tree structure, in-memory profile drafts, required route steps, and combined review. |
+| [ui.rs](../src/ui.rs) | Shared Ratatui views and terminal lifecycle, keyboard navigation, and the equivalent plain reports and prompts. |
 | [profiles.rs](../src/profiles.rs) | Profile, route, identity, and account data; validation; rendering of manager-owned Git config. |
 | [state.rs](../src/state.rs) | Manifest, protected baseline, history retention, transaction planning, recovery, and rollback. |
 | [auth.rs](../src/auth.rs) | Provider setup, Keychain-backed `gh` verification, and Git credential protocol handling. |
@@ -68,6 +69,8 @@ To exercise reconciliation, start a separate sandbox with a sample global config
 | [tests/](../tests/) | Black-box CLI and credential-helper tests. State tests also live next to their implementation in [state.rs](../src/state.rs). |
 
 Put reusable I/O and platform primitives in [common/](../src/common/), and leave profile, authentication, and rollback policy with its domain module. Use a typed enum for a closed set of behaviors (for example, credential methods). Introduce a trait when implementations actually need interchangeable behavior; do not add wrappers just to mimic method overloading.
+
+Ratatui and Crossterm preserve the native binary and Rust minimum while giving commands control of adaptive layouts and render tests. Keep approval and transaction logic shared between the full-screen and plain interfaces. Use the normal terminal for subprocesses with their own prompts or progress (for example Git, Homebrew, and `sudo`). The credential-helper protocol bypasses the UI entirely.
 
 ## 4. Git configuration and account routing
 
@@ -78,6 +81,10 @@ During reconciliation, Git parses direct config keys with include expansion disa
 Adoption records an exact directory rule, its target, and its directly defined author without importing existing authentication settings as `gpm` provider accounts. It inspects the protected original entry point, including when a previous revision archived it globally. An active adopted route retains the original rule and target. A borrowed target is never a write destination; managed changes use a separate overlay. With explicit approval, an in-place target instead renders a managed section after the protected original bytes and removes any previous overlay. The transaction verifies the source and restores the original bytes and permissions on removal or rollback to before ownership. Installer migration rebinds only the generated helpers in the managed section.
 
 Removed adopted roots are retained in state so rendering can suppress their original rules while preserving the protected snapshot for rollback. If the global file already has the top-level comment and neither routing nor target bytes change, adoption still creates a metadata revision and checks the global and target files at commit.
+
+**Profile first, global as fallback** is the [Git profile precedence decision](./adr/0002-profile-first-git-configuration.md). With **Prioritise profile settings** enabled, the transaction verifies ownership and moves the existing direct `includeIf` rules to the end of the revision's user config, preserving their relative order and path strings. It never rewrites the protected baseline or puts generated rules inside the user config layer. This applies to the whole profile: later scalar values win, and a managed host's `helper = ""` resets the earlier helpers that match that host. Unspecified global settings remain available. Native multi-valued behavior and repository-local and command-line overrides still apply.
+
+An in-place route renders its own managed author and HTTPS settings together in its existing config file. Do not generate credential-only files for it. An approved update consolidates tracked legacy credential overlays into the in-place source; clone, installer rebinding, and rollback still recognize such overlays in saved revisions. Borrowed configs keep their non-writing overlay contract. **Keep current include order** disables automatic moves without undoing previous ones; rollback restores a prior order.
 
 Setup migrates old `.gitconfig.gitprofilemanager.d/` files within the approved, recoverable transaction. Use `gpm setup --migrate --preview` to review migration of all saved profiles, then `gpm setup --migrate` to approve without opening the wizard or re-enrolling provider accounts. This mode verifies saved files, reuses the ordinary edit/commit path, and produces no revision when already current. Old revisions remain usable for clone and rollback. A legacy work-only archive named `.gitconfig-work` moves to `.gitconfig.gitprofilemanager-original-work` to avoid colliding with the new work profile file. Existing unmanaged destination files block the plan rather than being overwritten.
 

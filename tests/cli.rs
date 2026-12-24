@@ -1,7 +1,48 @@
+#[test]
+fn global_plain_mode_and_redirected_reports_keep_script_output() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    for (command, expected) in [
+        ("list", b"No managed profiles.\n".as_slice()),
+        ("history", b"initial (protected baseline)\n".as_slice()),
+    ] {
+        let output = cli(&home, &[command])?;
+        assert!(output.status.success());
+        assert_eq!(output.stdout, expected);
+        assert!(output.stderr.is_empty());
+    }
+
+    for (list, history) in [
+        (["--plain", "list"], ["--plain", "history"]),
+        (["list", "--plain"], ["history", "--plain"]),
+    ] {
+        let output = cli(&home, &list)?;
+        assert!(output.status.success() && output.stderr.is_empty());
+        let listing = String::from_utf8(output.stdout)?;
+        assert!(listing.starts_with("No managed profiles\n"));
+        assert!(listing.contains("Run `gpm setup` to create a profile and add a folder."));
+        let output = cli(&home, &history)?;
+        assert!(output.status.success() && output.stderr.is_empty());
+
+        let history = String::from_utf8(output.stdout)?;
+        assert!(history.starts_with("No saved revisions\n"));
+        assert!(history.contains("Original Git configuration (protected baseline)"));
+        assert!(!history.contains("gpm rollback"));
+    }
+    let preview = cli(&home, &["setup", "--plain", "--preview"])?;
+    assert!(preview.status.success());
+    assert!(String::from_utf8(preview.stdout)?.contains("Global routing entry point:"));
+    let shell = cli(&home, &["setup-shell", "--plain"])?;
+    assert!(shell.status.success());
+    assert_eq!(shell.stdout, include_bytes!("../scripts/setup-shell.sh"));
+    assert!(shell.stderr.is_empty());
+    assert!(!home.join("state").exists());
+    assert!(!home.join(".gitconfig").exists());
+    Ok(())
+}
+
 use std::{
-
     fs,
-
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     process::{Command, Output},
@@ -75,6 +116,407 @@ fn write_manifest(dir: &Path, mut manifest: serde_json::Value) -> Result<Vec<u8>
     Ok(bytes)
 }
 
+const EARLIER_GIT_CONFIG: &str = "[user]\n\tname = Earlier Author\n";
+const CURRENT_GIT_CONFIG: &str = "[user]\n\tname = Current Author\n";
+
+fn write_rollback_history(home: &Path) -> Result<Vec<u8>> {
+    let global = home.join(".gitconfig");
+
+    let image =
+        |config: &str| serde_json::json!({"File": {"mode": 0o600, "bytes": config.as_bytes()}});
+    let revision = |id, config| {
+        serde_json::json!({
+            "id": id, "profiles": {"entries": {}, "archive": null}, "files": {(global.to_str().unwrap()): image(config)},
+        })
+    };
+    fs::write(&global, CURRENT_GIT_CONFIG)?;
+    fs::set_permissions(&global, fs::Permissions::from_mode(0o600))?;
+    write_manifest(
+        &home.join("state"),
+        serde_json::json!({
+            "schema": 1,
+            "global": global,
+            "baseline": {(global.to_str().unwrap()): image("[user]\n\tname = Original Author\n")},
+            "revisions": [revision(1, "[user]\n\tname = First Author\n"), revision(4, EARLIER_GIT_CONFIG), revision(7, CURRENT_GIT_CONFIG)],
+            "pending": null,
+            "ledger": {"total_bytes": 0, "revisions": {}},
+        }),
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn plain_colors_follow_each_output_stream_and_terminal_preferences() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let exe = Path::new(env!("CARGO_BIN_EXE_gpm"));
+    let state = home.join("state");
+    write_rollback_history(&home)?;
+    let terminal = |term: &str, no_color: bool, args: &[&str]| -> Result<Output> {
+        let mut script = command(Path::new("/usr/bin/script"), &home);
+        script
+            .args(["-q", "/dev/null"])
+            .arg(exe)
+            .arg("--state-dir")
+            .arg(&state)
+            .arg("--plain")
+            .args(args)
+            .env("TERM", term);
+        if no_color {
+            script.env("NO_COLOR", "1");
+        }
+        Ok(script.output()?)
+    };
+
+    for (term, no_color, color) in [
+        ("xterm-256color", false, true),
+        ("xterm-256color", true, false),
+        ("dumb", false, false),
+    ] {
+        for (args, text) in [
+            (&["list"][..], "No managed profiles"),
+            (&["rollback", "--preview"], "Proposed revision: 8"),
+            (&["state"], "Reusing state at"),
+            (&["-h"], "Usage"),
+        ] {
+            let output = terminal(term, no_color, args)?;
+            let screen = String::from_utf8(output.stdout)?;
+            assert!(
+                output.status.success() && screen.contains(text),
+                "{args:?}: {screen:?}"
+            );
+            assert_eq!(screen.contains('\x1b'), color, "{args:?}: {screen:?}");
+        }
+    }
+
+    let script = terminal("xterm-256color", false, &["setup-shell"])?;
+    assert!(script.status.success());
+
+    assert_eq!(
+        String::from_utf8(script.stdout)?
+            .replace("\r\n", "\n")
+            .replace("^D\u{8}\u{8}", ""),
+        include_str!("../scripts/setup-shell.sh")
+    );
+
+    let redirected = home.join("help.txt");
+    let help = command(Path::new("/usr/bin/script"), &home)
+        .args([
+            "-q",
+            "/dev/null",
+            "/bin/sh",
+            "-c",
+            "output=$1; shift; exec \"$@\" > \"$output\"",
+            "sh",
+        ])
+        .arg(&redirected)
+        .arg(exe)
+        .args(["--plain", "-h"])
+        .env("TERM", "xterm-256color")
+        .env("CLICOLOR_FORCE", "1")
+        .output()?;
+    assert!(help.status.success());
+    let contents = fs::read_to_string(redirected)?;
+    assert!(contents.contains("Usage: gpm") && !contents.contains('\x1b'));
+
+    let error = terminal("xterm-256color", false, &["rollback", "99", "--preview"])?;
+    assert!(!error.status.success());
+    let error = String::from_utf8(error.stdout)?;
+    assert!(
+        error.contains('\x1b') && error.contains("That revision is not retained."),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn history_redirected_plain_lists_only_revisions() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let manifest = write_rollback_history(&home)?;
+    let output = cli(&home, &["history", "--plain"])?;
+
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{:?}",
+        output.stderr
+    );
+
+    assert_eq!(
+        output.stdout,
+        b"Revision 7 (current)\nRevision 4\nRevision 1\nOriginal Git configuration (protected baseline)\n"
+    );
+    let redirected = cli(&home, &["history"])?;
+    assert!(redirected.status.success());
+    assert_eq!(
+        redirected.stdout,
+        b"initial (protected baseline)\n1: 0 profiles\n4: 0 profiles\n7: 0 profiles\n"
+    );
+    assert_eq!(fs::read(home.join("state/manifest.json"))?, manifest);
+
+    assert_eq!(
+        fs::read_to_string(home.join(".gitconfig"))?,
+        CURRENT_GIT_CONFIG
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn run_in_terminal(home: &Path, args: &[&str], keys: &[u8]) -> Result<String> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+
+    let mut script = command(Path::new("/usr/bin/script"), home);
+    script
+        .args([
+            "-q",
+            "/dev/null",
+            "/bin/sh",
+            "-c",
+            "stty rows 26 cols 100; exec \"$@\"",
+            "sh",
+            env!("CARGO_BIN_EXE_gpm"),
+        ])
+        .args(args)
+        .arg("--state-dir")
+        .arg(home.join("state"));
+    let mut script = script
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut output = BufReader::new(script.stdout.take().unwrap());
+    let mut terminal = Vec::new();
+    let ready: &[u8] = if args.contains(&"--plain") {
+        b"or 0 to go back: "
+    } else {
+        b"\x1b[?1049h"
+    };
+    while !terminal.ends_with(ready) {
+        assert_ne!(
+            output.read_until(ready[ready.len() - 1], &mut terminal)?,
+            0,
+            "{terminal:?}"
+        );
+    }
+    script.stdin.as_mut().unwrap().write_all(keys)?;
+    output.read_to_end(&mut terminal)?;
+    assert!(script.wait()?.success(), "{terminal:?}");
+    Ok(String::from_utf8(terminal)?.replace("\r\n", "\n"))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn history_plain_shows_details_and_rollback_command_only_for_the_selection() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let manifest = write_rollback_history(&home)?;
+
+    let args = ["history", "--plain"];
+    let terminal = run_in_terminal(&home, &args, b"2\n")?;
+    let (menu, details) = terminal.split_once("or 0 to go back: ").unwrap();
+    assert!(menu.contains("1.   Revision 7 (current)"), "{menu:?}");
+    assert!(menu.contains("2.   Revision 4"), "{menu:?}");
+    assert!(!menu.contains("Profiles") && !menu.contains("gpm rollback"));
+    assert!(details.contains("\nRevision 4\n") && details.contains("Profiles (0): none"));
+
+    assert!(
+        details.contains("\n  Rollback: gpm rollback 4\n"),
+        "{details:?}"
+    );
+    assert!(!details.contains("Revision 7") && !details.contains("--initial"));
+    assert!(!terminal.contains('\x1b'));
+
+    let current = run_in_terminal(&home, &args, b"\n")?;
+    assert!(current.contains("No rollback is needed.") && !current.contains("gpm rollback"));
+    let baseline = run_in_terminal(&home, &args, b"4\n")?;
+    assert!(baseline.contains("\n  Rollback: gpm rollback --initial\n"));
+    assert_eq!(fs::read(home.join("state/manifest.json"))?, manifest);
+    assert_eq!(
+        fs::read_to_string(home.join(".gitconfig"))?,
+        CURRENT_GIT_CONFIG
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn history_tui_restores_selected_revision_only_after_approval() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let manifest = write_rollback_history(&home)?;
+    let global = home.join(".gitconfig");
+    let state = home.join("state");
+
+    let canceled = run_in_terminal(&home, &["history"], b"j\r\r\r\x1b")?;
+    assert!(canceled.contains("Cancel rollback"), "{canceled:?}");
+    assert_eq!(fs::read_to_string(&global)?, CURRENT_GIT_CONFIG);
+    assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
+
+    let external = "[user]\n\tname = Externally Changed Author\n";
+    fs::write(&global, external)?;
+
+    let blocked = run_in_terminal(&home, &["history"], b"j\r\r\x1b")?;
+    assert!(blocked.contains(".gitconfig"), "{blocked:?}");
+    assert!(!blocked.contains("Cancel rollback"));
+    assert_eq!(fs::read_to_string(&global)?, external);
+    assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
+
+    fs::write(&global, CURRENT_GIT_CONFIG)?;
+
+    let approved = run_in_terminal(&home, &["history"], b"j\r\rj\r")?;
+    assert!(approved.contains("Configuration applied."), "{approved:?}");
+    assert_eq!(fs::read_to_string(&global)?, EARLIER_GIT_CONFIG);
+
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.join("manifest.json"))?)?;
+    let revisions = stored["revisions"].as_array().unwrap();
+    let ids = revisions
+        .iter()
+        .map(|revision| revision["id"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [1, 4, 7, 8]);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn rollback_tui_distinguishes_preview_no_change_and_restore() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let manifest = write_rollback_history(&home)?;
+    let global = home.join(".gitconfig");
+
+    let preview = run_in_terminal(&home, &["rollback", "--preview"], b"\r")?;
+    assert!(preview.contains("Rollback / Preview"), "{preview:?}");
+    assert!(preview.contains(".gitconfig"), "{preview:?}");
+    assert!(!preview.contains("Cancel rollback"));
+    let unchanged = run_in_terminal(&home, &["rollback", "7"], b"\r")?;
+    assert!(
+        unchanged.contains("Rollback / Nothing to change"),
+        "{unchanged:?}"
+    );
+    assert!(!unchanged.contains("Cancel rollback"));
+    assert_eq!(fs::read_to_string(&global)?, CURRENT_GIT_CONFIG);
+    assert_eq!(fs::read(home.join("state/manifest.json"))?, manifest);
+
+    let restored = run_in_terminal(&home, &["rollback"], b"\rj\r")?;
+    assert!(
+        restored.contains("Rollback / Review changes"),
+        "{restored:?}"
+    );
+    assert!(restored.contains("Cancel rollback"), "{restored:?}");
+    assert_eq!(fs::read_to_string(&global)?, EARLIER_GIT_CONFIG);
+    let baseline = run_in_terminal(&home, &["rollback", "--initial"], b"\rj\r")?;
+    assert!(
+        baseline.contains("Rollback / Review changes"),
+        "{baseline:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(global)?,
+        "[user]\n\tname = Original Author\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn list_plain_groups_saved_folders_without_changing_redirected_list() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let global = home.join(".gitconfig");
+    let state = home.join("state");
+    let personal = home.join("personal");
+    let client = home.join("work client");
+    let lab = home.join("work lab");
+
+    let route = |name, accounts| serde_json::json!({"name": name, "email": "author@example.test", "accounts": accounts});
+    let manifest = write_manifest(
+        &state,
+        serde_json::json!({
+            "schema": 1,
+            "global": global,
+            "baseline": {},
+            "revisions": [{
+                "id": 1,
+                "profiles": {"entries": {
+                    "personal": {
+                        "routes": {(personal.to_str().unwrap()): route("Personal Author", serde_json::json!({}))},
+                    },
+                    "work": {
+                        "default_branch": "main",
+                        "gh_isolated": true,
+                        "routes": {
+                            (client.to_str().unwrap()): route("Client Author", serde_json::json!({
+                                "github.com": {"user": "client-login", "method": "keychain"}
+                            })),
+                            (lab.to_str().unwrap()): route("Lab Author", serde_json::json!({})),
+                        },
+                    },
+                }, "archive": null},
+                "files": {(global.to_str().unwrap()): "Missing"},
+            }],
+            "pending": null,
+            "ledger": {"total_bytes": 0, "revisions": {}},
+        }),
+    )?;
+
+    let plain = cli(&home, &["list", "--plain"])?;
+    assert!(plain.status.success() && plain.stderr.is_empty());
+    let listing = String::from_utf8(plain.stdout)?;
+    assert!(listing.starts_with("Saved settings (read-only)\n  2 profiles, 3 folders\n"));
+
+    let (personal_section, work_section) =
+        listing.split_once("\nProfile: work (2 folders)\n").unwrap();
+    assert!(personal_section.contains("\nProfile: personal (1 folder)\n"));
+    assert!(personal_section.contains("No separate login configuration"));
+    assert!(!personal_section.contains("client-login"));
+    assert!(work_section.contains("A separate login configuration is enabled"));
+    assert_eq!(
+        work_section
+            .matches("Default branch for new repositories: main")
+            .count(),
+        1
+    );
+    let (client_section, lab_section) = work_section
+        .split_once(&format!("  Folder: {}\n", lab.display()))
+        .unwrap();
+    assert!(client_section.contains(&format!(
+        "  Folder: {}\n    Commit author: Client Author",
+        client.display()
+    )));
+    assert!(client_section.contains("github.com: client-login (macOS Keychain)"));
+    assert!(lab_section.contains("Git HTTPS accounts: none saved for this folder"));
+    assert!(lab_section.contains("Run `gpm check` in a checkout"));
+    assert!(!lab_section.contains("client-login"));
+    assert!(!listing.contains('\x1b'));
+
+    let redirected = cli(&home, &["list"])?;
+    assert!(redirected.status.success() && redirected.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(redirected.stdout)?,
+        format!(
+            "personal  {}\n  author: Personal Author <author@example.test>\nwork  {}\n  author: Client Author <author@example.test>\n  initial branch: main\n  github.com: client-login (macOS Keychain)\nwork  {}\n  author: Lab Author <author@example.test>\n  initial branch: main\n",
+            personal.display(),
+            client.display(),
+            lab.display(),
+        )
+    );
+
+    assert!(!global.exists());
+    let config = "[user]\n\tname = Changed outside GPM\n";
+    fs::write(&global, config)?;
+    let drifted = cli(&home, &["list", "--plain"])?;
+    assert!(drifted.status.success());
+    assert_eq!(drifted.stdout, listing.as_bytes());
+    let warning = String::from_utf8(drifted.stderr)?;
+    assert!(warning.starts_with("[Drift Detected]"));
+    assert!(warning.contains("gpm setup --preview"));
+    assert_eq!(fs::read_to_string(global)?, config);
+    assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
+    Ok(())
+}
+
 #[test]
 fn installed_copies_use_the_same_confirmed_state() -> Result<()> {
     let sandbox = tempfile::tempdir()?;
@@ -104,10 +546,14 @@ fn installed_copies_use_the_same_confirmed_state() -> Result<()> {
     assert!(!preference.exists());
 
     let selected = command(&first, &home)
-        .args(["state", "--state-dir"])
+        .args(["state", "--plain", "--state-dir"])
         .arg(&legacy)
         .output()?;
     assert!(selected.status.success(), "{:?}", selected.stderr);
+    assert_eq!(
+        String::from_utf8(selected.stdout)?,
+        format!("Reusing state at {}\n", legacy.display())
+    );
     assert_eq!(fs::read_to_string(&preference)?, legacy.to_str().unwrap());
     assert_eq!(
         fs::metadata(&preference)?.permissions().mode() & 0o777,
@@ -355,6 +801,32 @@ fn help_version_and_runtime_errors_use_gpm_name() -> Result<()> {
     let short_help = cli(&home, &["-h"])?;
     assert!(short_help.status.success());
     assert_eq!(short_help.stdout, help.stdout);
+
+    let setup_shell_desc = help_text
+        .lines()
+        .find(|line| line.trim_start().starts_with("setup-shell "))
+        .expect("setup-shell command in top-level help");
+
+    assert!(setup_shell_desc.contains("profile-aware GitHub CLI (gh)"));
+    assert!(setup_shell_desc.contains("source <(gpm setup-shell)"));
+    let shell_help = cli(&home, &["setup-shell", "-h"])?;
+    assert!(shell_help.status.success() && shell_help.stderr.is_empty());
+    let shell_help = String::from_utf8(shell_help.stdout)?;
+    assert!(shell_help.contains("alone only prints the script"));
+    assert!(shell_help.contains("fall back to your global login"));
+    assert!(shell_help.contains("source <(gpm setup-shell)"));
+    assert!(shell_help.contains(r#"source /dev/fd/3 3<<<"$(gpm setup-shell)""#));
+
+    let migrate_desc = help_text
+        .lines()
+        .find(|line| line.trim_start().starts_with("migrate-install "))
+        .expect("migrate-install command in top-level help");
+    assert!(migrate_desc.contains("after moving or switching gpm installations"));
+    let migrate_help = cli(&home, &["migrate-install", "-h"])?;
+    assert!(migrate_help.status.success() && migrate_help.stderr.is_empty());
+    let migrate_help = String::from_utf8(migrate_help.stdout)?;
+    assert!(migrate_help.contains("new copy's full path"));
+    assert!(migrate_help.contains(r#""$HOME/.local/bin/gpm" migrate-install --preview"#));
     let version = cli(&home, &["--version"])?;
     assert!(version.status.success());
     assert_eq!(
@@ -505,7 +977,7 @@ fn check_reads_https_context_without_printing_credentials() -> Result<()> {
 }
 
 #[test]
-fn check_distinguishes_adopted_origin_other_accounts_and_gh_login_scope() -> Result<()> {
+fn check_groups_identity_and_shows_only_origin_accounts() -> Result<()> {
     let sandbox = tempfile::tempdir()?;
     let home = sandbox.path().canonicalize()?;
     let work = home.join("work");
@@ -570,41 +1042,672 @@ fn check_distinguishes_adopted_origin_other_accounts_and_gh_login_scope() -> Res
         }),
     )?;
 
-    let check = |directory| {
-        command(Path::new(env!("CARGO_BIN_EXE_gpm")), &home)
+    let bin = home.join("bin");
+    let launcher = state.join("gitprofilemanager-gh-bin");
+    fs::create_dir(&bin)?;
+    fs::create_dir(&launcher)?;
+    fs::write(bin.join("gh"), "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o700))?;
+    symlink(env!("CARGO_BIN_EXE_gpm"), launcher.join("gh"))?;
+
+    let global_gh = home.join("global-gh");
+    let personal_gh = state.join("gh/personal");
+    fs::create_dir_all(&global_gh)?;
+    fs::create_dir_all(&personal_gh)?;
+    fs::write(
+        global_gh.join("hosts.yml"),
+        "github.example:\n  user: work-gh\n  oauth_token: work-secret\n\
+         github.com:\n  user: global-gh\n",
+    )?;
+
+    let check = |directory, use_launcher: bool, use_token: bool| -> Result<String> {
+        let paths = if use_launcher {
+            format!("{}:{}:/usr/bin:/bin", launcher.display(), bin.display())
+        } else {
+            format!("{}:/usr/bin:/bin", bin.display())
+        };
+        let mut check = command(Path::new(env!("CARGO_BIN_EXE_gpm")), &home);
+        check
             .current_dir(directory)
+            .env("PATH", paths)
+            .env("GH_CONFIG_DIR", &global_gh)
             .arg("--state-dir")
             .arg(&state)
-            .args(["check", "."])
-            .output()
+            .args(["check", "."]);
+        if use_token {
+            check.env("GH_ENTERPRISE_TOKEN", "test-token-secret");
+        }
+        let result = check.output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(String::from_utf8(result.stdout)?)
     };
-    let result = check(work.join("repo"))?;
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let output = String::from_utf8(result.stdout)?;
-    assert!(output.contains("Profile GitHub CLI (gh): global config (no separate login)."));
-    assert!(output.contains("Origin HTTPS credentials for github.example: existing Git settings"));
+    let output = check(work.join("repo"), true, false)?;
+    assert!(output.contains("\n\nGit author identity\n  Git config: file:"));
+    assert_eq!(output.matches(".gitconfig-work").count(), 1);
+    assert!(output.contains("    user.name: Existing Author\n    user.email: work@example.test"));
+    assert!(output.contains("\n\nGit HTTPS credentials (origin)\n  Host: github.example"));
+    assert!(output.contains("Existing Git settings (kept by adoption"));
     assert!(output.contains("Matching nonempty credential helper setting: yes"));
-    assert!(output.contains(
-        "Configured HTTPS accounts for other hosts (not used by origin):\n  github.com: work-login"
-    ));
-    assert!(!output.contains("Configured HTTPS account for github.com"));
-
-    let result = check(personal.join("repo"))?;
+    assert!(output.contains("\n\nGitHub CLI (gh)\n  Config: global"));
     assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+        output.contains("Login for github.example: work-gh (active in local config; not verified)")
     );
-    let output = String::from_utf8(result.stdout)?;
-    assert!(output.contains("Profile GitHub CLI (gh): separate login configured"));
-    assert!(output.contains("Configured HTTPS account for github.com: personal-login"));
-    assert!(!output.contains("Configured HTTPS accounts for other hosts"));
+    for unrelated in [
+        "work-login",
+        "global-gh",
+        "github.com",
+        "work-secret",
+        "existing-helper",
+    ] {
+        assert!(!output.contains(unrelated));
+    }
+
+    let output = check(work.join("repo"), true, true)?;
+    assert!(output.contains("Login for github.example: overridden by GH_ENTERPRISE_TOKEN"));
+    assert!(!output.contains("work-gh"));
+    assert!(!output.contains("test-token-secret"));
+
+    let output = check(personal.join("repo"), true, false)?;
+    assert!(output.contains("Config: global (profile has no local login yet)"));
+    assert!(output.contains("Login for github.com: global-gh"));
+    fs::write(
+        personal_gh.join("hosts.yml"),
+        "github.com:\n  user: personal-gh\n",
+    )?;
+    let output = check(personal.join("repo"), true, false)?;
+    assert!(output.contains("Managed login: personal-login"));
+    assert!(output.contains("Config: profile-specific"));
+    assert!(output.contains("Login for github.com: personal-gh"));
+    let output = check(personal.join("repo"), false, false)?;
+    assert!(output.contains("Config: global (GPM launcher is not first on PATH)"));
+    assert!(output.contains("Login for github.com: global-gh"));
+    assert!(!output.contains("Login for github.com: personal-gh"));
     assert_eq!(fs::read_to_string(global)?, global_config);
     assert_eq!(fs::read_to_string(adopted)?, adopted_config);
     assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
+    Ok(())
+}
+
+#[test]
+fn credential_routing_preflight_is_checkout_scoped_and_advisory() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let work = home.join("work");
+    let personal = home.join("personal");
+    let work_repo = work.join("repo");
+    let personal_repo = personal.join("repo");
+    let state = home.join("state");
+    let bin = home.join("bin");
+    let launcher = state.join("gitprofilemanager-gh-bin");
+    let global_gh = home.join("global-gh");
+    let personal_gh = state.join("gh/personal");
+    for path in [
+        &work_repo,
+        &personal_repo,
+        &bin,
+        &launcher,
+        &global_gh,
+        &personal_gh,
+    ] {
+        fs::create_dir_all(path)?;
+    }
+    let exe = Path::new(env!("CARGO_BIN_EXE_gpm")).canonicalize()?;
+    symlink(&exe, bin.join("gpm"))?;
+    symlink(&exe, launcher.join("gh"))?;
+
+    fs::write(bin.join("gh"), "#!/bin/sh\nprintf '%s\\n' 'mock gh'\n")?;
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o700))?;
+    let global_hosts = global_gh.join("hosts.yml");
+    let personal_hosts = personal_gh.join("hosts.yml");
+    fs::write(&global_hosts, "github.com:\n  user: work-login\n")?;
+    fs::write(&personal_hosts, "github.com:\n  user: personal-login\n")?;
+    let git = |repo: &Path, args: &[&str]| -> Result<()> {
+        let output = command(Path::new("/usr/bin/git"), &home)
+            .current_dir(repo)
+            .args(args)
+            .output()?;
+        assert!(output.status.success(), "{:?}", output.stderr);
+        Ok(())
+    };
+    for repo in [&work_repo, &personal_repo] {
+        git(repo, &["init", "-q"])?;
+        git(
+            repo,
+            &["remote", "add", "origin", "https://github.com/org/repo.git"],
+        )?;
+    }
+    let child = work_repo.join("subdir");
+    fs::create_dir(&child)?;
+    let global = home.join(".gitconfig");
+    let adopted = home.join(".gitconfig-work");
+    let personal_file = home.join(".gitconfig-personal");
+    let work_include = "[includeIf \"gitdir:~/work/\"]\n\tpath = .gitconfig-work\n";
+    let personal_include = "[includeIf \"gitdir:~/personal/\"]\n\tpath = .gitconfig-personal\n";
+    let reset = "[credential \"https://github.com\"]\n\thelper = \"\"\n\thelper = !sentinel-helper-do-not-print\n";
+    let routed = |login: &str, directory: Option<&Path>| {
+        let config = match directory {
+            Some(directory) => format!(" --gh-config-dir '{}'", directory.display()),
+            None => String::new(),
+        };
+        format!(
+            "[credential \"https://github.com\"]\n\tusername = {login}\n\thelper = \"\"\n\thelper = \"!'{}' credential-helper 'github.com' '{login}'{config}\"\n",
+            exe.display()
+        )
+    };
+
+    let enterprise_credentials = "[credential \"https://github.example\"]\n\tusername = enterprise-work\n\thelper = !retained-helper\n";
+    let adopted_config = format!("{enterprise_credentials}{}", routed("work-login", None));
+    let personal_config = routed("personal-login", Some(&personal_gh));
+    fs::write(&adopted, &adopted_config)?;
+    fs::write(&personal_file, personal_config)?;
+    let baseline = format!("{work_include}{reset}{personal_include}");
+    fs::write(&global, &baseline)?;
+
+    fs::set_permissions(&global, fs::Permissions::from_mode(0o600))?;
+    let route = |account| {
+        serde_json::json!({
+            "name": "Fixture Author",
+            "email": "author@example.test",
+            "accounts": {"github.com": {"user": account, "method": "gh"}},
+        })
+    };
+    let manifest = write_manifest(
+        &state,
+        serde_json::json!({
+            "schema": 1,
+            "global": global,
+            "baseline": {},
+            "revisions": [{
+                "id": 1,
+                "profiles": {
+                    "entries": {
+                        "work": {"routes": {(work.to_str().unwrap()): route("work-login")}},
+                        "personal": {
+                            "routes": {(personal.to_str().unwrap()): route("personal-login")},
+                            "gh_isolated": true,
+                        },
+                    },
+                    "adopted": {(work.to_str().unwrap()): {
+                        "file": adopted,
+                        "key": "includeif.gitdir:~/work/.path",
+                        "value": ".gitconfig-work",
+
+                        "author_name": "Fixture Author",
+                        "author_email": "author@example.test",
+                        "in_place": true,
+                    }},
+                },
+
+                "files": {(global.to_str().unwrap()): {"File": {"mode": 0o600, "bytes": baseline.as_bytes()}}},
+            }],
+            "pending": null,
+            "ledger": {"total_bytes": 0, "revisions": {}},
+        }),
+    )?;
+
+    let with_env = |program: &Path, repo: &Path, use_launcher: bool| {
+        let search = if use_launcher {
+            format!("{}:{}:/usr/bin:/bin", launcher.display(), bin.display())
+        } else {
+            format!("{}:/usr/bin:/bin", bin.display())
+        };
+        let mut cmd = command(program, &home);
+        cmd.current_dir(repo)
+            .env("PATH", search)
+            .env("GH_CONFIG_DIR", &global_gh)
+            .env("GITPROFILEMANAGER_STATE_DIR", &state)
+            .env("TERM", "xterm-256color");
+        cmd
+    };
+    let in_checkout = |repo: &Path, use_launcher| with_env(&exe, repo, use_launcher);
+    let run = |repo: &Path, args: &[&str]| in_checkout(repo, true).args(args).output();
+
+    let banner = "[Credential Routing]";
+    let priority_action = "`gpm setup` > Git profile priority > Prioritise profile settings";
+    let mut affected_history = Vec::new();
+    for args in [
+        &["check"][..],
+        &["list"],
+        &["history"],
+        &["setup", "--preview"],
+        &["help"],
+        &["--help"],
+        &["--version"],
+    ] {
+        let result = run(&child, args)?;
+        assert!(result.status.success(), "{args:?}: {:?}", result.stderr);
+        if args == ["history"] {
+            affected_history = result.stdout;
+        }
+        let warning = String::from_utf8(result.stderr)?;
+        assert!(warning.starts_with(banner), "{args:?}: {warning}");
+        assert_eq!(warning.matches(banner).count(), 1);
+
+        assert!(warning.contains("\n| Git HTTPS"), "{warning:?}");
+
+        let (block, _) = warning
+            .split_once("\n\n")
+            .expect("blank line below warning");
+        let footer = block.lines().last().unwrap();
+        assert!(!footer.is_empty() && footer.bytes().all(|byte| byte == b'-'));
+        assert!(
+            warning.contains("later credential helper reset removes the enrolled helper"),
+            "{warning}"
+        );
+        assert!(warning.contains(".gitconfig"));
+
+        assert_eq!(block.matches(priority_action).count(), 1, "{block}");
+        for absent in [
+            "\x1b",
+            "sentinel-helper",
+            "Drift Detected",
+            "GitHub CLI for",
+            "username differs",
+        ] {
+            assert!(!warning.contains(absent), "{warning}");
+        }
+    }
+    assert_eq!(run(&work, &["history"])?.stderr, b"");
+    let safe = run(&personal_repo, &["history"])?;
+    assert!(safe.status.success());
+    assert_eq!(safe.stderr, b"");
+    assert_eq!(safe.stdout, affected_history);
+
+    let destination = home.join("unregistered-clone");
+    let clone_args = [
+        "clone",
+        "https://github.com/org/repo.git",
+        destination.to_str().unwrap(),
+    ];
+    let outside = run(&home, &clone_args)?;
+    let inside = run(&child, &clone_args)?;
+    assert_eq!(inside.status, outside.status);
+    assert!(!inside.status.success() && !destination.exists());
+    assert_eq!(inside.stdout, outside.stdout);
+    assert!(String::from_utf8(inside.stderr)?.starts_with(banner));
+    assert!(!String::from_utf8(outside.stderr)?.contains(banner));
+    let from_elsewhere = run(&personal_repo, &["check", work_repo.to_str().unwrap()])?;
+    assert!(String::from_utf8(from_elsewhere.stderr)?.starts_with(banner));
+    let direct = run(&child, &["setup-shell"])?;
+    assert_eq!(direct.stdout, include_bytes!("../scripts/setup-shell.sh"));
+    assert_eq!(String::from_utf8(direct.stderr)?.matches(banner).count(), 1);
+    let hidden = run(
+        &child,
+        &["credential-helper", "github.com", "work-login", "erase"],
+    )?;
+    assert!(hidden.status.success() && hidden.stdout.is_empty() && hidden.stderr.is_empty());
+
+    let launched = with_env(&launcher.join("gh"), &child, true)
+        .arg("status")
+        .output()?;
+    assert!(launched.status.success() && launched.stderr.is_empty());
+    assert_eq!(launched.stdout, b"mock gh\n");
+    let sourced = with_env(Path::new("/bin/bash"), &child, true)
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            "source <(gpm setup-shell) --preview",
+        ])
+        .output()?;
+    assert!(sourced.status.success(), "{:?}", sourced.stderr);
+    assert_eq!(
+        String::from_utf8(sourced.stderr)?.matches(banner).count(),
+        1
+    );
+    let help = in_checkout(&child, true)
+        .env_remove("GITPROFILEMANAGER_STATE_DIR")
+        .arg("--state-dir")
+        .arg(&state)
+        .arg("--help")
+        .output()?;
+    assert!(help.status.success());
+    assert!(String::from_utf8(help.stderr)?.starts_with(banner));
+
+    #[cfg(target_os = "macos")]
+    for (no_color, plain, term, colored) in [
+        (false, false, "xterm-256color", true),
+        (true, false, "xterm-256color", false),
+        (false, true, "xterm-256color", true),
+        (true, true, "xterm-256color", false),
+        (false, false, "dumb", false),
+    ] {
+        let mut script = with_env(Path::new("/usr/bin/script"), &child, true);
+        script.args(["-q", "/dev/null"]).arg(&exe).env("TERM", term);
+        if plain {
+            script.arg("--plain");
+        }
+        script.arg("--version");
+        if no_color {
+            script.env("NO_COLOR", "1");
+        }
+        let result = script.output()?;
+        assert!(result.status.success());
+        let terminal = String::from_utf8(result.stdout)?.replace("\r\n", "\n");
+        assert_eq!(
+            terminal.contains("\x1b[91;1;5m[Credential Routing]\x1b[0m"),
+            colored && !plain,
+            "{terminal:?}"
+        );
+        assert_eq!(
+            terminal.contains("\x1b[91;1m[Credential Routing]\x1b[0m"),
+            colored && plain,
+            "{terminal:?}"
+        );
+        assert_eq!(terminal.contains('\x1b'), colored);
+        assert_eq!(terminal.matches(banner).count(), 1);
+        assert!(terminal.find(banner) < terminal.find("gpm 0."));
+        assert!(terminal.contains("\n\ngpm 0."), "{terminal:?}");
+        assert!(!terminal.contains("sentinel-helper-do-not-print"));
+    }
+
+    #[cfg(target_os = "macos")]
+    for (rows, keys) in [("24", "\r"), ("12", "\x1bOQ\r\r")] {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            process::Stdio,
+        };
+
+        let enter = "\x1b[?1049h";
+        let leave = "\x1b[?1049l";
+        let mut script = with_env(Path::new("/usr/bin/script"), &child, true)
+            .args([
+                "-q",
+                "/dev/null",
+                "/bin/sh",
+                "-c",
+                "stty rows \"$1\" cols 90; shift; exec \"$@\"",
+                "sh",
+                rows,
+            ])
+            .arg(&exe)
+            .arg("check")
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut terminal = Vec::new();
+        let mut output = BufReader::new(script.stdout.take().unwrap());
+        while !terminal.ends_with(enter.as_bytes()) {
+            assert_ne!(output.read_until(b'h', &mut terminal)?, 0, "{terminal:?}");
+        }
+        script.stdin.as_mut().unwrap().write_all(keys.as_bytes())?;
+        output.read_to_end(&mut terminal)?;
+        assert!(script.wait()?.success());
+
+        let terminal = String::from_utf8(terminal)?;
+        let (before, alternate) = terminal.split_once(enter).unwrap();
+        let (screen, _) = alternate.split_once(leave).unwrap();
+
+        assert_eq!(before.matches(banner).count(), 1);
+
+        assert!(before.contains(priority_action), "{before:?}");
+        assert!(before.contains("Git HTTPS for github.com:"), "{before:?}");
+        assert!(screen.contains(banner), "{screen:?}");
+        assert!(
+            screen.contains("Action:") && screen.contains("Prioritise"),
+            "{screen:?}"
+        );
+        let report = screen.find("Git author identity").expect(screen);
+        let warning = screen.find("github.com:").expect(screen);
+        assert_eq!(warning < report, rows == "24", "{screen:?}");
+        assert!(!terminal.contains("sentinel-helper-do-not-print"));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            process::Stdio,
+        };
+
+        let mut script = with_env(Path::new("/usr/bin/script"), &personal_repo, true)
+            .args([
+                "-q",
+                "/dev/null",
+                "/bin/sh",
+                "-c",
+                "stty rows 26 cols 100; exec \"$@\"",
+                "sh",
+            ])
+            .arg(&exe)
+            .arg("list")
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut terminal = Vec::new();
+        let mut output = BufReader::new(script.stdout.take().unwrap());
+        while !terminal.ends_with(b"\x1b[?1049h") {
+            assert_ne!(output.read_until(b'h', &mut terminal)?, 0, "{terminal:?}");
+        }
+        script.stdin.as_mut().unwrap().write_all(b"j\r\r\x1b")?;
+        output.read_to_end(&mut terminal)?;
+        assert!(script.wait()?.success());
+
+        let terminal = String::from_utf8(terminal)?;
+
+        assert!(
+            terminal.contains("Profiles: 2 | Folders: 2"),
+            "{terminal:?}"
+        );
+        assert!(terminal.contains("~/personal"), "{terminal:?}");
+        assert!(
+            terminal.contains("Configured Git HTTPS accounts"),
+            "{terminal:?}"
+        );
+        assert!(terminal.contains("GitHub CLI (gh)"), "{terminal:?}");
+        assert!(terminal.contains("personal-login"), "{terminal:?}");
+        assert!(!terminal.contains("work-login"), "{terminal:?}");
+        assert!(!terminal.contains("sentinel-helper-do-not-print"));
+    }
+    assert_eq!(fs::read_to_string(&global)?, baseline);
+    assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
+
+    git(
+        &work_repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.example/org/repo.git",
+        ],
+    )?;
+    let retained = run(&work_repo, &["check"])?;
+    assert!(retained.status.success() && retained.stderr.is_empty());
+    assert!(String::from_utf8(retained.stdout)?.contains("Existing Git settings"));
+    assert!(String::from_utf8(run(&work_repo, &["list"])?.stdout)?.contains("work-login"));
+
+    let unrelated = "[credential \"https://unrelated.example\"]\n\thelper = \"\"\n\thelper = !unrelated-helper\n";
+    fs::write(&global, format!("{baseline}{unrelated}"))?;
+    assert!(!String::from_utf8(run(&work_repo, &["history"])?.stderr)?.contains(banner));
+
+    let global_override = format!(
+        "{baseline}[credential \"https://github.example\"]\n\tusername = unrelated-login\n\thelper = \"\"\n\thelper = !sentinel-enterprise-helper\n"
+    );
+    fs::write(&global, &global_override)?;
+    let result = run(&work_repo, &["check"])?;
+    assert!(String::from_utf8(result.stdout)?.contains("Existing Git settings"));
+    let warning = String::from_utf8(result.stderr)?;
+    assert_eq!(warning.matches(banner).count(), 1);
+    assert!(warning.contains("Git HTTPS for github.example: the effective credential username differs from the profile account"));
+    assert!(warning.contains("a later credential helper reset removes the profile helper"));
+    assert!(warning.contains(".gitconfig"));
+
+    assert_eq!(warning.matches(priority_action).count(), 1);
+    for absent in [
+        "GitHub CLI for",
+        "github.com:",
+        "unrelated-login",
+        "sentinel-enterprise-helper",
+    ] {
+        assert!(!warning.contains(absent), "{warning}");
+    }
+    assert_eq!(fs::read_to_string(&global)?, global_override);
+
+    let restored_helper = format!(
+        "{baseline}[credential \"https://github.example\"]\n\thelper = \"\"\n{enterprise_credentials}"
+    );
+    fs::write(&global, restored_helper)?;
+    assert!(!String::from_utf8(run(&work_repo, &["history"])?.stderr)?.contains(banner));
+
+    fs::write(&global, &baseline)?;
+    let enterprise_key = "credential.https://github.example.helper";
+    git(
+        &work_repo,
+        &["config", "--local", "--add", enterprise_key, ""],
+    )?;
+    let local_warning = String::from_utf8(run(&work_repo, &["history"])?.stderr)?;
+    assert!(local_warning.contains("later credential helper reset removes the profile helper"));
+    assert!(local_warning.contains("gpm setup --preview"));
+    assert!(!local_warning.contains(priority_action));
+    git(
+        &work_repo,
+        &["config", "--local", "--unset-all", enterprise_key],
+    )?;
+
+    git(
+        &work_repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/org/repo.git",
+        ],
+    )?;
+
+    fs::write(&global, format!("{baseline}{reset}"))?;
+    let overridden = String::from_utf8(run(&personal_repo, &["check"])?.stderr)?;
+    assert!(overridden.contains("later credential helper reset removes the enrolled helper"));
+    fs::write(&global, &baseline)?;
+    let local_key = "credential.https://github.com/org/repo.git.helper";
+    git(&personal_repo, &["config", "--add", local_key, ""])?;
+    let path_reset = String::from_utf8(run(&personal_repo, &["check"])?.stderr)?;
+    assert!(path_reset.contains("later credential helper reset removes the enrolled helper"));
+    assert!(path_reset.contains(".git/config"));
+    git(&personal_repo, &["config", "--unset-all", local_key])?;
+
+    let username_key = "credential.https://different-login@github.com/org/repo.git.helper";
+    git(&personal_repo, &["config", "--add", username_key, ""])?;
+    assert!(run(&personal_repo, &["history"])?.stderr.is_empty());
+    git(
+        &personal_repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://different-login@github.com/org/repo.git",
+        ],
+    )?;
+    let scoped = String::from_utf8(run(&personal_repo, &["history"])?.stderr)?;
+    assert!(scoped.contains("effective credential username differs"));
+    assert!(scoped.contains("later credential helper reset removes the enrolled helper"));
+    assert!(!scoped.contains("different-login"));
+    git(
+        &personal_repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/org/repo.git",
+        ],
+    )?;
+    git(&personal_repo, &["config", "--unset-all", username_key])?;
+
+    let priority = adopted_config.replace(
+        "helper = \"\"\n",
+        "helper = \"\"\n\thelper = !sentinel-helper-before-enrollment\n",
+    );
+    fs::write(&adopted, priority)?;
+    fs::write(&global, format!("{work_include}{personal_include}"))?;
+    let priority = String::from_utf8(run(&work_repo, &["check"])?.stderr)?;
+    assert!(priority.contains("not guaranteed: another matching helper can run first"));
+
+    assert!(priority.contains(".gitconfig-work"));
+    assert!(!priority.contains("sentinel-helper"));
+    fs::write(&adopted, &adopted_config)?;
+
+    fs::write(&global_hosts, "github.com:\n  user: not-work-login\n")?;
+    let other =
+        String::from_utf8(run(&personal_repo, &["check", work_repo.to_str().unwrap()])?.stderr)?;
+    assert!(other.contains("as if run inside the inspected checkout"));
+    assert!(other.contains("global (no profile-specific login): the active login differs"));
+    assert!(!other.contains("Git HTTPS"));
+
+    assert!(!other.contains(priority_action));
+    let bypass = in_checkout(&personal_repo, false).arg("history").output()?;
+    assert!(String::from_utf8(bypass.stderr)?.contains("GPM launcher is not first on PATH"));
+
+    let blocked = in_checkout(&personal_repo, true)
+        .env("GH_TOKEN", "sentinel-token-hidden")
+        .arg("history")
+        .output()?;
+    let warning = String::from_utf8(blocked.stderr)?;
+    assert!(warning.contains("blocked by the GPM launcher. Unset GH_TOKEN"));
+    assert!(!warning.contains("sentinel-token"));
+
+    fs::write(&personal_hosts, "{}\n")?;
+    let fallback = String::from_utf8(run(&personal_repo, &["history"])?.stderr)?;
+    assert!(fallback.contains("global (profile has no local login yet): the active login differs"));
+
+    // This host has an isolated gh login but no enrolled Git credential helper.
+    fs::write(&global, &baseline)?;
+    git(
+        &personal_repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.example/org/repo.git",
+        ],
+    )?;
+    fs::write(
+        &personal_hosts,
+        "github.example:\n  user: enterprise-personal\n",
+    )?;
+    fs::write(
+        &global_hosts,
+        "github.example:\n  user: enterprise-global\n",
+    )?;
+    let selected = run(&personal_repo, &["history"])?;
+    assert!(selected.stderr.is_empty(), "{:?}", selected.stderr);
+
+    let bypass = in_checkout(&personal_repo, false).arg("check").output()?;
+    assert!(bypass.status.success());
+    let report = String::from_utf8(bypass.stdout)?;
+    assert!(report.contains("Config: global (GPM launcher is not first on PATH)"));
+    assert!(report.contains("Login for github.example: enterprise-global"));
+    let warning = String::from_utf8(bypass.stderr)?;
+    assert!(warning.contains("GitHub CLI for github.example"));
+    assert!(warning.contains("the active login differs from the profile login"));
+    assert!(!warning.contains("Git HTTPS"));
+    let explicit = in_checkout(&personal_repo, false)
+        .env("GH_CONFIG_DIR", &personal_gh)
+        .arg("check")
+        .output()?;
+    assert!(
+        explicit.status.success() && explicit.stderr.is_empty(),
+        "{:?}",
+        explicit.stderr
+    );
+    assert!(
+        String::from_utf8(explicit.stdout)?
+            .contains("Config: profile-specific (selected by environment)")
+    );
+
+    fs::write(&global_hosts, "github.com:\n  user: not-work-login\n")?;
+    let overridden = in_checkout(&work_repo, true)
+        .env("GH_TOKEN", "sentinel-token-hidden")
+        .arg("history")
+        .output()?;
+    let warning = String::from_utf8(overridden.stderr)?;
+    assert!(warning.contains("overridden by GH_TOKEN"));
+    assert!(!warning.contains("sentinel-token"));
+    assert_eq!(fs::read(state.join("manifest.json"))?, manifest);
+    assert_eq!(fs::read_to_string(adopted)?, adopted_config);
     Ok(())
 }

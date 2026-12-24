@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -359,4 +359,56 @@ pub fn remove_rules<'a>(
         )?;
     }
     Ok(fs::read(config.path())?)
+}
+
+pub fn rules_after_defaults(
+    git: &Git,
+    original: &[u8],
+    rules: &[&Adopted],
+) -> Result<Option<Vec<u8>>> {
+    let targets: BTreeSet<_> = rules
+        .iter()
+        .map(|rule| (rule.key.as_bytes(), Some(rule.value.as_bytes())))
+        .collect();
+    let entries = git.records_from_bytes(original)?;
+    let (defaults, local): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .partition(|(key, value)| !targets.contains(&(key.as_slice(), value.as_deref())));
+    let found: BTreeSet<_> = local
+        .iter()
+        .map(|(key, value)| (key.as_slice(), value.as_deref()))
+        .collect();
+    ensure!(
+        found == targets && local.len() == rules.len(),
+        "Cannot move managed include rules that are missing or duplicated."
+    );
+    let ordered = defaults.into_iter().chain(local.iter().copied());
+    if entries.iter().eq(ordered.clone()) {
+        return Ok(None);
+    }
+
+    let mut reordered = remove_rules(original, rules.iter().copied())?;
+    if !reordered.is_empty() && !reordered.ends_with(b"\n") {
+        reordered.push(b'\n');
+    }
+
+    for (key, value) in &local {
+        let selector = std::str::from_utf8(key)?
+            .strip_prefix("includeif.")
+            .and_then(|key| key.strip_suffix(".path"))
+            .context("A managed directory include has an invalid selector.")?;
+        let path = std::str::from_utf8(value.as_deref().context("An include needs a path.")?)?;
+        ensure!(
+            !selector.chars().chain(path.chars()).any(char::is_control),
+            "Cannot move a directory include with control characters."
+        );
+        reordered.extend_from_slice(
+            format!("\n[includeIf {}]\n\tpath = {}\n", crate::common::git::quote(selector), crate::common::git::quote(path)).as_bytes(),
+        );
+    }
+    ensure!(
+        git.records_from_bytes(&reordered)?.iter().eq(ordered),
+        "Moving local includes would change an unrelated Git setting."
+    );
+    Ok(Some(reordered))
 }

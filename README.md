@@ -16,13 +16,23 @@ Building from source is optional: run `cargo install --path . --locked` with a n
 
 ## First use
 
+**26-second setup demo:** Set up Git for a work folder, from choosing the folder to reviewing and applying your changes.
+
+[![Setup demo: choose a project folder, set your commit name and email, review the draft, and approve the changes.](./docs/assets/setup-demo.gif)](./docs/assets/setup-demo.gif)
+
+Follow along with the steps below:
+
 1. Run `gpm setup --preview` to inspect Git without creating files.
 2. Run `gpm setup` to open the setup tree. It starts with `work`; choose **Add profile** to draft `personal` or any custom profile in the same session. Use `gpm setup --profile <name>` to start with a different profile.
 
-3. Open a profile and choose **Add or register a directory**. Enter the path you want to use; there is no preset folder, and leaving it blank takes you back. Reuse a displayed existing identity or create a uniquely named alternative, then optionally set **Provider accounts**. Compatible directories share `~/.gitconfig-<profileName>`; named identities use `~/.gitconfig-<profileName>.<identityName>`. Save the directory to the draft. Subroots inherit provider routes unless overridden, and overlapping roots must belong to the same profile.
-4. If setup finds an unmanaged global config, choose how to preserve it under **Reconcile Git configuration**. A work-only include changes where existing settings apply. Select **Review all profiles and apply** to see a single plan; going back keeps the draft, and canceling applies nothing.
+3. Follow the **Next** prompt at the top of setup. In **Profiles and folders**, choose **Add or register a directory**, then set the commit name and email and, optionally, **Provider accounts**. **Up/Down** moves, **Enter** opens, **Left/Right** folds or expands profiles, and **Esc** goes back. Save the folder to the draft. Compatible folders share `~/.gitconfig-<profileName>`; named identities use `~/.gitconfig-<profileName>.<identityName>`. Subroots inherit provider routes unless overridden, and overlapping roots must belong to the same profile.
+4. If setup finds an unmanaged global config, choose how to preserve it under **Reconcile Git configuration**. A work-only include changes where existing settings apply. Choose **Review changes** to see a single plan, then **Apply changes** to approve it. Going back keeps the draft, and canceling applies nothing.
 
-5. Run `gpm list` or `gpm check <repository>`. `check` shows directory-based selection, effective author settings and origins, and matching HTTPS credential configuration without exposing credentials. Add `--network` to check origin read access and the configured GitHub Keychain account.
+5. Run `gpm list` to browse saved profiles, or `gpm list --plain` to see folders and their settings grouped by profile in one text report. Run `gpm check <repository>` to see what a checkout actually uses. Add `--network` to check origin read access and the configured GitHub Keychain account.
+
+**Profile first, global as fallback.** Choose **Git profile priority → Prioritise profile settings** so Git uses the name, email, and managed HTTPS account you set for a profile's folders. Global Git settings still apply outside those folders and for anything the profile doesn't set. GPM keeps the profile settings in their existing file, such as `~/.gitconfig-work`. See the [profile precedence ADR](./docs/adr/0002-profile-first-git-configuration.md).
+
+In an interactive terminal, `gpm` opens full-screen views for command results, previews, and approvals. Use `gpm --plain <command>` for terminal text and numbered prompts with color instead of full-screen views. Set `NO_COLOR=1` for monochrome. Piped and redirected streams contain no terminal color codes.
 
 If GitHub CLI is selected, the tool can install it using Homebrew after approval and guides the user through missing Keychain logins. Under **Reconcile GitHub CLI configuration**, keep your global login, move the existing config into a profile, or set up a separate profile login. To [enable profile-aware `gh` in your current shell](./docs/user-guide.md#profile-aware-gh), start setup with `source <(gpm setup-shell)` in zsh or use the Bash invocation in the guide. After you approve the PATH change, setup sources the updated file automatically without starting another shell. Keep using ordinary `gh`: it prefers the profile login and falls back to global if the profile has none. Git credential requests are pinned to the selected host and username. Use `gpm clone <https-url> <destination>` for a managed account when the initial clone needs an explicit route.
 
@@ -30,9 +40,9 @@ If GitHub CLI is selected, the tool can install it using Homebrew after approval
 
 - Old profile configs remain usable after upgrading. Run `gpm setup --migrate --preview`, then `gpm setup --migrate` to approve migration of all saved profiles to named files without opening the setup tree. Keep using your original state directory; migration preserves rollback history.
 - `gpm uninstall --preview` shows what [uninstall](./docs/user-guide.md#gpm-uninstall) would remove. Detach managed profiles before uninstalling. State, repositories, and credentials are kept.
-- `gpm history` shows retained revisions.
+- `gpm history` lets you browse saved revisions and select one to review and approve a restore. In `gpm history --plain`, choose a revision from the text list to see its details and rollback command without applying anything.
 - `gpm nuke --preview` previews restoration of the original Git configuration. Omit `--preview` to approve it interactively. `gpm rollback --initial` remains equivalent. Neither command deletes repositories, revokes credentials, or erases the baseline.
-- `gpm rollback <revision>` restores a retained version; `gpm rollback` without a revision selects the previous retained version.
+- `gpm rollback <revision>` reviews and restores a saved version; omit the revision to use the previous one. The review shows the target, profiles, and file changes before you approve.
 - `gpm recover --preview` shows a previously approved interrupted transaction. Omit `--preview` to finish it after reviewing the plan.
 - `gpm remove <profile> --preview` previews removal. Removing a profile keeps repositories by default. Optional Trash cleanup requires two confirmations, rejects repositories with unverifiable local work, and does not revoke account credentials.
 

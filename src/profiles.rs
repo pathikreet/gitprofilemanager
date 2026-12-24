@@ -15,7 +15,6 @@ pub const MANAGED_HEADER: &str = "# Managed by GitProfileManager. Do not edit th
 pub(crate) const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
 pub fn has_managed_header(bytes: &[u8]) -> bool {
-
     bytes
         .strip_prefix(UTF8_BOM)
         .unwrap_or(bytes)
@@ -33,6 +32,13 @@ pub struct Profiles {
     pub adopted: BTreeMap<PathBuf, crate::adopt::Adopted>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconciled_global: Option<Vec<u8>>,
+
+    #[serde(
+        default,
+        alias = "prefer_profile_credentials",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub prefer_profile_config: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +85,6 @@ impl Profile {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
     pub name: String,
@@ -149,12 +154,7 @@ impl Method {
 }
 
 impl Route {
-
-    pub(crate) fn render(
-        &self,
-        config: &RouteConfig<'_>,
-        write_author: bool,
-    ) -> Result<String> {
+    pub(crate) fn render(&self, config: &RouteConfig<'_>, write_author: bool) -> Result<String> {
         let mut content = String::new();
         if write_author {
             validated_value(&self.name, "author name")?;
@@ -176,6 +176,7 @@ impl Route {
                 git::quote(branch)
             ));
         }
+
         for (host, account) in &self.accounts {
             validate_host(host)?;
             validated_value(&account.user, "account name")?;
@@ -202,7 +203,6 @@ impl Route {
 }
 
 impl Profiles {
-
     pub fn user_config(&self, original: Image) -> Image {
         match (&self.reconciled_global, original) {
             (None, original) => original,
@@ -282,7 +282,6 @@ impl Profiles {
     }
 
     pub fn config_file(&self, global: &Path, name: &str, root: &Path) -> Result<PathBuf> {
-
         if let Some(adopted) = self.adopted.get(root) {
             let profile = &self.entries[name];
             let route = profile
@@ -341,7 +340,6 @@ impl Profiles {
     }
 
     pub fn validate_root(&self, name: &str, directory: &Path) -> Result<()> {
-
         ensure!(
             !self.routes().any(|(_, root, _)| root != directory
                 && (self.adopted.contains_key(root) || self.adopted.contains_key(directory))
@@ -498,6 +496,7 @@ impl Profiles {
                         );
                     };
                     let mut contents = bytes.clone();
+
                     let managed = route.render(&config, adopted.changes_author(route))?;
                     if !managed.is_empty() {
                         contents.extend_from_slice(b"\n\n# GitProfileManager-managed settings\n");

@@ -11,13 +11,14 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    adopt,
     common::{
         files::{self, Change, Image, STATE_LIMIT},
         git::{self, Git},
         paths::{self, Paths, STATE_MANIFEST as MANIFEST},
         process,
+        terminal::Tone,
     },
-
     gh_cli::ConfigMove,
     profiles::{Profile, Profiles, Route},
     reconcile,
@@ -37,9 +38,7 @@ pub struct Revision {
 }
 
 impl Revision {
-
     pub fn config_file(&self, global: &Path, profile: &str, root: &Path) -> Result<PathBuf> {
-
         let legacy = crate::profiles::route_file(
             global,
             profile,
@@ -55,6 +54,32 @@ impl Revision {
             "The saved revision has no config file for this directory."
         );
         Ok(file)
+    }
+
+    pub fn legacy_credential_file(
+        &self,
+        global: &Path,
+        profile: &str,
+        root: &Path,
+    ) -> Result<Option<PathBuf>> {
+        if !self
+            .profiles
+            .adopted
+            .get(root)
+            .is_some_and(|rule| rule.in_place)
+        {
+            return Ok(None);
+        }
+        let file = crate::profiles::sibling(
+            global,
+            &format!(
+                ".gitprofilemanager-credentials-{profile}.{}",
+                self.profiles.route_index(profile, root)?
+            ),
+        )?;
+        Ok((self.files.contains_key(&file)
+            && !self.profiles.adopted.values().any(|rule| rule.file == file))
+        .then_some(file))
     }
 
     pub fn first_changed_path(&self) -> Result<Option<&Path>> {
@@ -75,7 +100,10 @@ impl Revision {
                 .filter(|(_, account)| account.method == crate::profiles::Method::Gh);
             let config = self.profiles.entries[name].route_config(paths, name);
             for (host, account) in accounts {
-                let file = self.config_file(&paths.global, name, root)?;
+                let file = match self.legacy_credential_file(&paths.global, name, root)? {
+                    Some(overlay) => overlay,
+                    None => self.config_file(&paths.global, name, root)?,
+                };
 
                 ensure!(
                     !self
@@ -194,7 +222,6 @@ pub struct Store {
 }
 
 pub struct Plan {
-
     base: Manifest,
     prepared: Manifest,
     unchanged: Images,
@@ -202,7 +229,6 @@ pub struct Plan {
 }
 
 pub struct Reconciliation {
-
     profiles: Profiles,
     observed: Images,
     pub adopted: Vec<(String, PathBuf)>,
@@ -489,7 +515,6 @@ impl Store {
     }
 
     pub fn edit(&self, paths: &Paths, profiles: Profiles) -> Result<Plan> {
-
         self.edit_from(paths, self.current()?, profiles, &Images::new())
     }
 
@@ -533,7 +558,6 @@ impl Store {
         mut profiles: Profiles,
         observed: &Images,
     ) -> Result<Plan> {
-
         profiles.share_accounts(&paths.global)?;
         if let Some(archive) = profiles.archive.as_mut()
             && archive.path == crate::profiles::sibling(&paths.global, "-work")?
@@ -543,24 +567,25 @@ impl Store {
         }
 
         let original = self.original()?;
-        let user_config = profiles.user_config(original.clone());
 
+        let mut user_config = profiles.user_config(original.clone());
         let owned = profiles
             .adopted
             .iter()
-            .filter(|(root, rule)| rule.in_place && profiles.has_route(root));
+            .filter_map(|(root, rule)| (rule.in_place && profiles.has_route(root)).then_some(rule))
+            .collect::<Vec<_>>();
         let mut owned_sources = Images::new();
         let mut expected = observed.clone();
-        if owned.clone().next().is_some() {
-            let Image::File { bytes, .. } = &user_config else {
+        if !owned.is_empty() {
+            let Image::File { bytes, .. } = &mut user_config else {
                 anyhow::bail!("The original Git config is needed to verify adopted ownership.");
             };
-            let entries = Git::find()?.entries_from_bytes(bytes)?;
-            for (_, rule) in owned {
+            let git = Git::find()?;
+            let entries = git.entries_from_bytes(bytes)?;
+            for rule in &owned {
                 let live = Image::capture(&rule.file)?;
                 rule.verify_ownership(paths, &entries)?;
                 if !current.files.contains_key(&rule.file) {
-
                     ensure!(
                         self.manifest
                             .baseline
@@ -584,6 +609,12 @@ impl Store {
                     "A managed adopted config cannot be shared: {}",
                     rule.file.display()
                 );
+            }
+            if profiles.prefer_profile_config
+                && let Some(reordered) = adopt::rules_after_defaults(&git, bytes, &owned)?
+            {
+                profiles.reconciled_global = Some(reordered.clone());
+                *bytes = reordered;
             }
         }
         let mut files =
@@ -672,7 +703,6 @@ impl Store {
                 profiles
                     .entries
                     .entry(name.to_owned())
-
                     .or_default()
                     .routes
                     .insert(root.clone(), candidate.rule.route());
@@ -700,21 +730,17 @@ impl Store {
             let mut changes = Vec::new();
             let mut source = None;
             for (name, root, route) in current.profiles.routes() {
-
                 let adopted = current.profiles.adopted.get(root);
                 if adopted.is_some_and(|rule| &rule.file == path) {
                     continue;
                 }
                 if current.config_file(&paths.global, name, root)? == *path {
-
                     let imported = reconcile::route(
                         git,
-
                         &current.profiles.entries[name].route_config(paths, name),
                         &current.files[path],
                         live,
                         route,
-
                         adopted,
                     )
                     .with_context(|| {
@@ -846,6 +872,13 @@ impl Store {
                 allowed.insert(profiles.config_file(&paths.global, name, root)?);
             }
         }
+
+        for (name, root, _) in current.profiles.routes() {
+            if let Some(overlay) = current.legacy_credential_file(&paths.global, name, root)? {
+                allowed.insert(overlay);
+                allowed.insert(current.config_file(&paths.global, name, root)?);
+            }
+        }
         let previous_archive = current
             .profiles
             .archive
@@ -856,7 +889,6 @@ impl Store {
             ensure!(
                 path == &paths.global
                     || review.observed.contains_key(path)
-
                     || allowed.contains(path)
                     || Some(path) == previous_archive.as_ref(),
                 "Reconciling these edits would also change {}; no reconciliation was applied.",
@@ -881,22 +913,33 @@ impl Store {
         Ok(Some((plan, replaced)))
     }
 
+    pub fn rollback_target(
+        &self,
+        revision: Option<u64>,
+        initial: bool,
+    ) -> Result<Option<&Revision>> {
+        if initial {
+            Ok(None)
+        } else if let Some(id) = revision {
+            self.revisions()
+                .find(|revision| revision.id == id)
+                .map(Some)
+                .context("That revision is not retained. Use `history` or `rollback --initial`.")
+        } else {
+            Ok(self.revisions().rev().nth(1))
+        }
+    }
+
     pub fn rollback(&self, paths: &Paths, revision: Option<u64>, initial: bool) -> Result<Plan> {
         let current = self.current()?;
         ensure!(
             current.id > 0,
             "There are no configuration changes to roll back."
         );
-        let mut target = if initial {
-            Revision::default()
-        } else if let Some(id) = revision {
-            self.revisions()
-                .find(|revision| revision.id == id)
-                .cloned()
-                .context("That revision is not retained. Use `history` or `rollback --initial`.")?
-        } else {
-            self.revisions().rev().nth(1).cloned().unwrap_or_default()
-        };
+        let mut target = self
+            .rollback_target(revision, initial)?
+            .cloned()
+            .unwrap_or_default();
 
         if paths::portable_bin(&paths.home, &paths.exe).is_some()
             || paths.exe == Path::new(paths::LEGACY_PACKAGE_EXECUTABLE)
@@ -943,12 +986,10 @@ impl Store {
                 .get(path)
                 .or_else(|| current.files.get(path))
                 .or_else(|| prepared.baseline.get(path))
-
                 .or(observed_global.filter(|_| path == &prepared.global));
             let before = if let Some(known) = known {
                 known.clone()
             } else {
-
                 if path != &prepared.global
                     && matches!(files.get(path), Some(Image::File { .. }))
                     && !adopted
@@ -1072,7 +1113,6 @@ impl Store {
 
     pub fn verify(&self) -> Result<()> {
         if let Some(path) = self.current()?.first_changed_path()? {
-
             anyhow::bail!(
                 "Managed path did not verify: {}. Run `gpm setup --preview` to review reconciliation.",
                 path.display()
@@ -1090,32 +1130,35 @@ impl Plan {
             .flat_map(|changes| changes.iter())
     }
 
-    pub fn show(&self) {
+    pub fn summary(&self) -> Vec<String> {
+        let mut lines = Vec::new();
         if let Some(revision) = self.prepared.revisions.last()
             && self.prepared.pending.is_some()
-
-            && self.base.revisions.last().is_none_or(|last| last.id != revision.id)
+            && self
+                .base
+                .revisions
+                .last()
+                .is_none_or(|last| last.id != revision.id)
         {
-            println!("Proposed revision: {}", revision.id);
-
+            lines.push(format!("Proposed revision: {}", revision.id));
             if self.changes().next().is_none() {
-                println!("  Save profile state only; no Git files will change.");
+                lines.push("  Save profile state only; no Git files will change.".into());
             }
         }
         for (path, change) in self.changes() {
-            println!(
+            lines.push(format!(
                 "  {} {}",
                 change.after.operation(&change.before),
                 path.display()
-            );
+            ));
         }
         for dir in &self.retained_directories {
-            println!("  keep nonempty directory {}", dir.display());
+            lines.push(format!("  keep nonempty directory {}", dir.display()));
         }
-
         if let Some(movement) = &self.prepared.gh_move {
-            movement.show();
+            lines.extend(movement.summary());
         }
+        lines
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1206,7 +1249,10 @@ impl Drop for StateLock {
     fn drop(&mut self) {
         // A forked child can still hold the descriptor until it execs.
         if let Err(error) = self.0.unlock() {
-            eprintln!("Warning: Could not release the GitProfileManager state lock: {error}");
+            eprintln!(
+                "{} Could not release the GitProfileManager state lock: {error}",
+                Tone::Warning.stderr("Warning:")
+            );
         }
     }
 }
@@ -1365,7 +1411,6 @@ mod tests {
 
         fn profiles(&self) -> Profiles {
             let route = Route {
-
                 identity: None,
                 name: "Work Name".into(),
                 email: "work@example.com".into(),
@@ -1391,6 +1436,7 @@ mod tests {
                 adopted: BTreeMap::new(),
 
                 reconciled_global: None,
+                prefer_profile_config: false,
             }
         }
 
@@ -1464,7 +1510,10 @@ mod tests {
         fs::create_dir_all(&new_bin)?;
         fixture.paths.exe = new_bin.join("gpm");
         fs::write(&fixture.paths.exe, b"new installation")?;
-        crate::install_path::migrate(&fixture.paths, store, true)?;
+
+        crate::ui::Ui::run(true, &[], |ui| {
+            crate::install_path::migrate(ui, &fixture.paths, store, true)
+        })?;
 
         assert_eq!(
             fs::read(fixture.paths.state.join(MANIFEST))?,
@@ -1475,13 +1524,20 @@ mod tests {
         let saved = fs::read(&personal_file)?;
         fs::write(&personal_file, [&saved[..], b"# user's edit\n"].concat())?;
         let store = Store::load(&fixture.paths)?;
-        let rejected = crate::install_path::migrate(&fixture.paths, store, false).unwrap_err();
+
+        let rejected = crate::ui::Ui::run(true, &[], |ui| {
+            crate::install_path::migrate(ui, &fixture.paths, store, false)
+        })
+        .unwrap_err();
         assert!(rejected.to_string().contains("External change"));
         assert_eq!(fs::read_link(&launcher)?, old_exe);
         fs::write(&personal_file, saved)?;
 
         let store = Store::load(&fixture.paths)?;
-        crate::install_path::migrate(&fixture.paths, store, false)?;
+
+        crate::ui::Ui::run(true, &[], |ui| {
+            crate::install_path::migrate(ui, &fixture.paths, store, false)
+        })?;
         let store = Store::load(&fixture.paths)?;
         store.verify()?;
         assert_eq!(store.current()?.profiles, profiles);
@@ -1781,12 +1837,9 @@ mod tests {
             fixture.paths.home.join(".gitconfig-original");
 
         let mut files = legacy_profiles.render(
-
             &fixture.paths,
             &Store::load(&fixture.paths)?.original()?,
-
             true,
-
             &Images::new(),
         )?;
         let generated = files
@@ -1837,6 +1890,8 @@ mod tests {
                 preview: true,
                 migrate: true,
             },
+            true,
+            &[],
         )?;
         assert_eq!(fs::read(&fixture.paths.global)?, before_global);
         assert_eq!(
@@ -1853,6 +1908,8 @@ mod tests {
                 preview: true,
                 migrate: true,
             },
+            true,
+            &[],
         )
         .unwrap_err();
 
@@ -1889,6 +1946,8 @@ mod tests {
                 preview: false,
                 migrate: true,
             },
+            true,
+            &[],
         )?;
         assert_eq!(
             fs::read(fixture.paths.state.join(MANIFEST))?,
@@ -2006,6 +2065,268 @@ mod tests {
         desired.archive = None;
         desired.keep_original_in_place = true;
         Ok(desired)
+    }
+
+    #[test]
+    fn preferred_in_place_profile_wins_with_global_fallback() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        let (root, adopted_file, original) = manual_work(&fixture)?;
+        let fallbacks = b"[user]\n\tname = Global Author\n[core]\n\teditor = global-editor\n[credential \"https://github.com\"]\n\tusername = global-user\n\thelper = \"\"\n\thelper = !global-helper\n[credential \"https://github.example\"]\n\thelper = \"\"\n\thelper = !enterprise-helper\n";
+        let original_global = [fs::read(&fixture.paths.global)?.as_slice(), fallbacks].concat();
+        fs::write(&fixture.paths.global, &original_global)?;
+        let store = Store::load(&fixture.paths)?;
+        let mut desired = adopt_work(&fixture, &store, &root)?;
+        desired.adopted.get_mut(&root).unwrap().in_place = true;
+        desired
+            .entries
+            .get_mut("work")
+            .unwrap()
+            .routes
+            .get_mut(&root)
+            .unwrap()
+            .accounts
+            .insert(
+                "github.com".into(),
+                crate::profiles::Account {
+                    user: "profile-user".into(),
+                    method: crate::profiles::Method::Gh,
+                },
+            );
+        desired.entries.insert(
+            "personal".into(),
+            fixture.profiles().entries.remove("work").unwrap(),
+        );
+        let plan = store.edit(&fixture.paths, desired.clone())?;
+        store.commit(plan)?;
+        let outside = fixture.paths.home.join("outside");
+        fs::create_dir(&outside)?;
+        for dir in [&root, &fixture.work, &outside] {
+            fixture.git(dir, &["init", "-q"])?;
+        }
+        let helper = |fixture: &Fixture, dir: &Path| -> Result<String> {
+            let entries = fixture.git(
+                dir,
+                &[
+                    "config",
+                    "--get-all",
+                    "credential.https://github.com.helper",
+                ],
+            )?;
+            Ok(entries
+                .rsplit_once("\n\n")
+                .map_or(entries.as_str(), |(_, active)| active)
+                .to_owned())
+        };
+        assert_eq!(helper(&fixture, &root)?, "!global-helper");
+        assert_eq!(
+            fixture.git(&root, &["config", "user.name"])?,
+            "Global Author"
+        );
+
+        let store = Store::load(&fixture.paths)?;
+        let previous = store.current()?;
+        let before = fs::read(&fixture.paths.global)?;
+        let before_profile = Image::capture(&adopted_file)?;
+        desired.prefer_profile_config = true;
+        let plan = store.edit(&fixture.paths, desired)?;
+        assert_eq!(fs::read(&fixture.paths.global)?, before);
+        assert_eq!(Image::capture(&adopted_file)?, before_profile);
+        store.commit(plan)?;
+
+        let global = fs::read(&fixture.paths.global)?;
+        assert!(
+            global
+                .windows(fallbacks.len())
+                .any(|bytes| bytes == fallbacks)
+        );
+        let git = Git::find()?;
+        assert_eq!(
+            git.entries_from_bytes(&global)?
+                .iter()
+                .filter(|(_, value)| value == b".gitconfig-work")
+                .count(),
+            1
+        );
+        let legacy = fixture
+            .paths
+            .home
+            .join(".gitconfig.gitprofilemanager-credentials-work.0");
+        assert_eq!(Image::capture(&legacy)?, Image::Missing);
+        assert_eq!(Image::capture(&adopted_file)?, before_profile);
+        let active = helper(&fixture, &root)?;
+        assert!(active.contains(" credential-helper 'github.com' 'profile-user'"));
+        assert!(!active.contains("!global-helper"));
+        assert_eq!(
+            fixture.git(&root, &["config", "user.name"])?,
+            "Existing Author"
+        );
+        assert_eq!(
+            fixture.git(&root, &["config", "core.editor"])?,
+            "global-editor"
+        );
+        assert_eq!(
+            fixture.git(&outside, &["config", "user.name"])?,
+            "Global Author"
+        );
+        assert_eq!(
+            fixture.git(&root, &["config", "credential.https://github.com.username"])?,
+            "profile-user"
+        );
+        for dir in [&fixture.work, &outside] {
+            assert_eq!(helper(&fixture, dir)?, "!global-helper");
+        }
+        assert_eq!(
+            fixture.git(
+                &root,
+                &["config", "credential.https://github.example.helper"]
+            )?,
+            "!enterprise-helper"
+        );
+
+        let store = Store::load(&fixture.paths)?;
+        let current = store.current()?;
+        assert!(
+            store
+                .edit(&fixture.paths, current.profiles.clone())?
+                .is_empty()
+        );
+        let mut keep_order = current.profiles;
+        keep_order.prefer_profile_config = false;
+        assert!(
+            store
+                .edit(&fixture.paths, keep_order)?
+                .changes()
+                .next()
+                .is_none()
+        );
+        let edit = b"\n[user]\n\tname = Updated Global Author\n";
+        let global_edit = [global.as_slice(), edit].concat();
+        fs::write(&fixture.paths.global, &global_edit)?;
+        assert_eq!(
+            fixture.git(&root, &["config", "user.name"])?,
+            "Updated Global Author"
+        );
+        let review = store.reconcile(&fixture.paths, &git)?.unwrap();
+        let plan = store.plan_reconciliation(&fixture.paths, &git, &review, &BTreeMap::new())?;
+        assert_eq!(fs::read(&fixture.paths.global)?, global_edit);
+        store.commit(plan)?;
+        assert_eq!(
+            fixture.git(&root, &["config", "user.name"])?,
+            "Existing Author"
+        );
+        assert_eq!(
+            fixture.git(&outside, &["config", "user.name"])?,
+            "Updated Global Author"
+        );
+
+        fixture.paths.exe = fixture.paths.home.join(".local/bin/gpm");
+        let store = Store::load(&fixture.paths)?;
+        let (migration, _) = store.installation_migration(&fixture.paths)?.unwrap();
+        store.commit(migration)?;
+        assert!(helper(&fixture, &root)?.contains(paths::text(&fixture.paths.exe)?));
+
+        let store = Store::load(&fixture.paths)?;
+        let rollback = store.rollback(&fixture.paths, Some(previous.id), false)?;
+        store.commit(rollback)?;
+        assert_eq!(fs::read(&fixture.paths.global)?, before);
+        assert_eq!(helper(&fixture, &root)?, "!global-helper");
+        let store = Store::load(&fixture.paths)?;
+        let rollback = store.rollback(&fixture.paths, None, true)?;
+        store.commit(rollback)?;
+        assert_eq!(fs::read(&fixture.paths.global)?, original_global);
+        assert_eq!(Image::capture(&adopted_file)?, original);
+        Store::load(&fixture.paths)?.verify()?;
+        Ok(())
+    }
+
+    #[test]
+    fn setup_merges_a_tracked_legacy_overlay_and_keeps_rollback_usable() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        let (root, adopted_file, original) = manual_work(&fixture)?;
+        let store = Store::load(&fixture.paths)?;
+        let mut profiles = adopt_work(&fixture, &store, &root)?;
+        profiles.adopted.get_mut(&root).unwrap().in_place = true;
+        let plan = store.edit(&fixture.paths, profiles.clone())?;
+        store.commit(plan)?;
+
+        let store = Store::load(&fixture.paths)?;
+        let current = store.current()?;
+        let legacy = fixture
+            .paths
+            .home
+            .join(".gitconfig.gitprofilemanager-credentials-work.0");
+        profiles.prefer_profile_config = true;
+        let profile = profiles.entries.get_mut("work").unwrap();
+        profile.routes.get_mut(&root).unwrap().accounts.insert(
+            "github.com".into(),
+            crate::profiles::Account {
+                user: "profile-user".into(),
+                method: crate::profiles::Method::Gh,
+            },
+        );
+        let binding =
+            profile.routes[&root].render(&profile.route_config(&fixture.paths, "work"), false)?;
+        let mut split = current.files.clone();
+        assert_eq!(split[&adopted_file], original);
+        split.insert(legacy.clone(), Image::config(binding));
+        let Image::File { bytes, .. } = split.get_mut(&fixture.paths.global).unwrap() else {
+            panic!("expected global config");
+        };
+        bytes.extend_from_slice(git::conditional(&root, &legacy)?.as_bytes());
+        let plan = store.plan(current, profiles, split, None, &Images::new())?;
+        store.commit(plan)?;
+
+        fs::create_dir(&root)?;
+        fixture.git(&root, &["init", "-q"])?;
+        let old_exe = std::mem::replace(
+            &mut fixture.paths.exe,
+            fixture.paths.home.join(".local/bin/gpm"),
+        );
+        let store = Store::load(&fixture.paths)?;
+        let saved = store.current()?;
+        assert_eq!(
+            saved.legacy_credential_file(&fixture.paths.global, "work", &root)?,
+            Some(legacy.clone())
+        );
+        let (rebind, updated) = store.installation_migration(&fixture.paths)?.unwrap();
+        assert_eq!(updated, BTreeSet::from([old_exe]));
+        assert_eq!(
+            rebind.changes().map(|(path, _)| path).collect::<Vec<_>>(),
+            vec![&legacy]
+        );
+        store.commit(rebind)?;
+
+        let store = Store::load(&fixture.paths)?;
+        let plan = store.edit(&fixture.paths, store.current()?.profiles)?;
+        assert!(legacy.exists());
+        assert_eq!(Image::capture(&adopted_file)?, original);
+        store.commit(plan)?;
+        let store = Store::load(&fixture.paths)?;
+        assert_eq!(Image::capture(&legacy)?, Image::Missing);
+        assert!(
+            !fs::read_to_string(&fixture.paths.global)?.contains("gitprofilemanager-credentials")
+        );
+        let helper = fixture.git(&root, &["config", "credential.https://github.com.helper"])?;
+        assert!(helper.contains(paths::text(&fixture.paths.exe)?));
+        assert!(helper.ends_with(" credential-helper 'github.com' 'profile-user'"));
+        fs::write(&legacy, b"# untracked file at the former overlay path\n")?;
+        assert!(
+            store
+                .edit(&fixture.paths, store.current()?.profiles)?
+                .is_empty()
+        );
+        assert_eq!(
+            fs::read(&legacy)?,
+            b"# untracked file at the former overlay path\n"
+        );
+        fs::remove_file(&legacy)?;
+
+        let rollback = store.rollback(&fixture.paths, Some(saved.id), false)?;
+        store.commit(rollback)?;
+        assert_eq!(Image::capture(&adopted_file)?, original);
+        assert!(fs::read_to_string(&legacy)?.contains(paths::text(&fixture.paths.exe)?));
+        Store::load(&fixture.paths)?.verify()?;
+        Ok(())
     }
 
     #[test]
@@ -2156,7 +2477,11 @@ mod tests {
             .edit(&fixture.paths, desired)
             .err()
             .context("re-adopting a changed source must be blocked")?;
-        assert!(error.to_string().contains("changed since it was last managed"));
+        assert!(
+            error
+                .to_string()
+                .contains("changed since it was last managed")
+        );
         assert_eq!(fs::read(&file)?, edited);
         Ok(())
     }
@@ -2309,7 +2634,6 @@ mod tests {
         let store = Store::load(&fixture.paths)?;
         let original = store.original()?;
         let mut previous_files =
-
             profiles.render(&fixture.paths, &original, true, &Images::new())?;
         let include = crate::common::git::conditional(
             &fixture.work,
@@ -2332,7 +2656,6 @@ mod tests {
             profiles.clone(),
             previous_files,
             Some(&original),
-
             &Images::new(),
         )?;
         store.commit(plan)?;
@@ -2362,7 +2685,6 @@ mod tests {
 
         for result in [
             store.edit(&fixture.paths, profiles),
-
             store.rollback(&fixture.paths, None, true),
         ] {
             let error = result
@@ -2427,6 +2749,8 @@ mod tests {
                 preview: true,
                 migrate: true,
             },
+            true,
+            &[],
         )?;
         assert_eq!(fs::read(&fixture.paths.global)?, edited);
         assert_eq!(
@@ -2822,6 +3146,8 @@ mod tests {
                 profile: "work".into(),
                 preview: true,
             },
+            true,
+            &[],
         )?;
         assert_eq!(fs::read(&fixture.paths.global)?, global_before);
         assert_eq!(fs::read(fixture.paths.state.join(MANIFEST))?, state_before);
@@ -3080,4 +3406,3 @@ mod tests {
         Ok(())
     }
 }
-

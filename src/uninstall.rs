@@ -6,10 +6,12 @@ use crate::{
     common::{
         files::{Image, require_regular_ancestors},
         paths::{LEGACY_PACKAGE_EXECUTABLE, Paths, portable_bin},
-        process, terminal,
+        process,
+        terminal::Tone,
     },
     profiles::has_managed_header,
     state::Store,
+    ui::Ui,
 };
 
 const PACKAGE_ID: &str = "org.gitprofilemanager.gpm";
@@ -99,35 +101,48 @@ impl Installation {
     }
 }
 
-pub fn run(paths: &Paths, store: &Store, preview: bool) -> Result<()> {
+pub fn run(ui: &mut Ui, paths: &Paths, store: &Store, preview: bool) -> Result<()> {
     let install = Installation::inspect(paths)?;
-    println!(
+    let title = "Uninstall / Review installation";
+    let mut lines = vec![format!(
         "Uninstall plan:\n  Remove executable: {}",
         paths.exe.display()
-    );
+    )];
     if install.kind == Kind::Package {
-        println!("  Remove package PATH registration: {PATH_ENTRY}");
-        println!("  Forget package receipt: {PACKAGE_ID}");
-        println!(
+        lines.extend([
+            format!("  Remove package PATH registration: {PATH_ENTRY}"),
+            format!("  Forget package receipt: {PACKAGE_ID}"),
             "  This is a system-wide install. Other users must detach any managed profiles first."
-        );
-        println!("  macOS will ask for administrator approval if needed.");
+                .into(),
+            "  macOS will ask for administrator approval if needed.".into(),
+        ]);
     }
-    println!("  Keep private state: {}", paths.state.display());
-    println!("  Keep Git configuration, repositories, credentials, and shell startup files.");
+    lines.extend([
+        format!("  Keep private state: {}", paths.state.display()),
+        "  Keep Git configuration, repositories, credentials, and shell startup files.".into(),
+    ]);
 
     if let Some(reason) = configuration_blocker(paths, store)? {
-        if !preview {
-            anyhow::bail!("{reason}");
-        }
-        println!("Uninstall blocked: {reason}");
-    }
-    if preview {
+        lines.push(format!("Uninstall blocked: {reason}"));
+        ui.report(title, &lines, &[])?;
+        ensure!(preview, "{reason}");
         return Ok(());
     }
-    terminal::require()?;
-    if !terminal::confirm("Uninstall this copy of gpm?")? {
-        println!("Uninstall canceled; nothing was removed.");
+    if preview {
+        return ui.report(title, &lines, &[]);
+    }
+    let approved = ui.review(
+        title,
+        &lines,
+        "Uninstall this copy of gpm?",
+        "Uninstall gpm",
+    )?;
+    ui.suspend()?;
+    if !approved {
+        println!(
+            "{}",
+            Tone::Warning.stdout("Uninstall canceled; nothing was removed.")
+        );
         return Ok(());
     }
 
@@ -139,7 +154,11 @@ pub fn run(paths: &Paths, store: &Store, preview: bool) -> Result<()> {
         "The executable changed after review. Run uninstall again to inspect the new copy."
     );
     install.remove(paths)?;
-    println!("gpm uninstalled. No shell startup files were changed.");
+
+    println!(
+        "{} No shell startup files were changed.",
+        Tone::Success.stdout("gpm uninstalled.")
+    );
     Ok(())
 }
 

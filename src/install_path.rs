@@ -13,13 +13,14 @@ use crate::{
         paths::{self, Paths, USER_BIN},
         process,
         shell::{InteractiveShell, LEGACY_GPM_LAUNCHER_DIR, LEGACY_GPM_MARKER},
-        terminal,
+        terminal::Tone,
     },
     gh_cli::LauncherMigration,
     state::Store,
+    ui::Ui,
 };
 
-pub fn migrate(paths: &Paths, store: Store, preview: bool) -> Result<()> {
+pub fn migrate(ui: &mut Ui, paths: &Paths, store: Store, preview: bool) -> Result<()> {
     let uid = rustix::process::geteuid().as_raw();
     let bin = paths::portable_bin(&paths.home, &paths.exe)
         .context("Run installation migration from the new user-owned bin directory.")?;
@@ -39,25 +40,33 @@ pub fn migrate(paths: &Paths, store: Store, preview: bool) -> Result<()> {
     if migration.is_none() {
         store.verify()?;
     }
-    println!(
+
+    let mut lines = vec![format!(
         "Migrate managed profiles in {} to {}:",
         paths.state.display(),
         paths.exe.display()
-    );
+    )];
     if let Some((plan, previous)) = &migration {
-        for path in previous {
-            println!(
+        lines.extend(previous.iter().map(|path| {
+            format!(
                 "  Replace managed credential references to {}",
                 path.display()
-            );
-        }
-        plan.show();
+            )
+        }));
+        lines.extend(plan.summary());
     }
     if let Some(launcher) = &launcher {
-        launcher.show();
+        lines.push(launcher.summary());
     }
     if preview {
-        return Ok(());
+        return ui.report("Install / Migrate managed helpers", &lines, &[]);
+    }
+
+    if let Some((heading, details)) = lines.split_first() {
+        println!("{}", Tone::Heading.stdout(heading));
+        for line in details {
+            println!("{line}");
+        }
     }
     if let Some((plan, _)) = migration {
         store.commit(plan)?;
@@ -69,7 +78,8 @@ pub fn migrate(paths: &Paths, store: Store, preview: bool) -> Result<()> {
     }
 
     println!(
-        "Managed profiles now use the new installation. Previous binaries, credentials, and history were kept."
+        "{} Previous binaries, credentials, and history were kept.",
+        Tone::Success.stdout("Managed profiles now use the new installation.")
     );
     Ok(())
 }
@@ -98,7 +108,7 @@ fn retire_legacy_launcher(home: &Path) -> Result<()> {
     }
 }
 
-pub fn configure(yes: bool, login_shell: Option<&Path>) -> Result<()> {
+pub fn configure(ui: &mut Ui, yes: bool, login_shell: Option<&Path>) -> Result<()> {
     let home = paths::home_dir()?;
     if yes {
         let uid = rustix::process::geteuid().as_raw();
@@ -128,8 +138,11 @@ pub fn configure(yes: bool, login_shell: Option<&Path>) -> Result<()> {
     if !yes && (!io::stdin().is_terminal() || !io::stderr().is_terminal()) {
         if !on_path {
             println!(
-                "Add {} to PATH to run gpm by name. Shell files were not changed.",
-                bin.display()
+                "{} Shell files were not changed.",
+                Tone::Warning.stdout(format_args!(
+                    "Add {} to PATH to run gpm by name.",
+                    bin.display()
+                ))
             );
         }
         return Ok(());
@@ -152,8 +165,11 @@ pub fn configure(yes: bool, login_shell: Option<&Path>) -> Result<()> {
             None => {
                 if !on_path {
                     println!(
-                        "Add {} to PATH to run gpm by name. Run `gpm add-to-path` from zsh or Bash to update your startup file.",
-                        bin.display()
+                        "{} Run `gpm add-to-path` from zsh or Bash to update your startup file.",
+                        Tone::Warning.stdout(format_args!(
+                            "Add {} to PATH to run gpm by name.",
+                            bin.display()
+                        ))
                     );
                 }
                 return Ok(());
@@ -169,15 +185,20 @@ pub fn configure(yes: bool, login_shell: Option<&Path>) -> Result<()> {
     if let Some(change) = change
         && (!on_path || has_legacy)
     {
-        println!(
+        let detail = format!(
             "Update PATH in {} to use {} without adding duplicate entries.",
             shell.startup.display(),
             bin.display()
         );
-
-        if !yes && !terminal::confirm("Update your shell startup file?")? {
-            println!("PATH was not changed.");
-            return Ok(());
+        if yes {
+            println!("{}", Tone::Heading.stdout(detail));
+        } else {
+            let approved = ui.confirm("Update your shell startup file?", &detail, "Update PATH")?;
+            ui.suspend()?;
+            if !approved {
+                println!("{}", Tone::Warning.stdout("PATH was not changed."));
+                return Ok(());
+            }
         }
         files::apply(&shell.startup, &change)?;
         if has_legacy {
@@ -186,7 +207,8 @@ pub fn configure(yes: bool, login_shell: Option<&Path>) -> Result<()> {
     }
     if !on_path {
         println!(
-            "ACTION REQUIRED: Run this in your current shell to load the PATH setting:\n  source {}",
+            "{} Run this in your current shell to load the PATH setting:\n  source {}",
+            Tone::Warning.stdout("ACTION REQUIRED:"),
             process::shell_word(paths::text(&shell.startup)?)
         );
     }
@@ -194,8 +216,11 @@ pub fn configure(yes: bool, login_shell: Option<&Path>) -> Result<()> {
         && other != executable
     {
         println!(
-            "Another gpm is on PATH at {}. That installation was not changed. Run `type -a gpm` to check the order.",
-            other.display()
+            "{} That installation was not changed. Run `type -a gpm` to check the order.",
+            Tone::Warning.stdout(format_args!(
+                "Another gpm is on PATH at {}.",
+                other.display()
+            ))
         );
     }
     Ok(())

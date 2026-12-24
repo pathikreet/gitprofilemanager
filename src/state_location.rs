@@ -10,10 +10,12 @@ use crate::{
     common::{
         files::{self, Change, Image},
         paths::{self, LEGACY_PACKAGE_EXECUTABLE, Paths, STATE_MANIFEST, USER_BIN},
-        process, terminal,
+        process,
+        terminal::{self, Tone},
     },
     profiles::has_managed_header,
     state::Store,
+    ui::Ui,
 };
 
 const CHOICE_FILE: &str = ".gitprofilemanager-state-dir";
@@ -53,7 +55,6 @@ fn known_states(home: &Path, exe: &Path, previous: &[PathBuf]) -> Result<Vec<Pat
 }
 
 pub fn installed_binaries(home: &Path) -> Result<Vec<PathBuf>> {
-
     let standard = [
         PathBuf::from(LEGACY_PACKAGE_EXECUTABLE),
         home.join(USER_BIN).join("gpm"),
@@ -109,7 +110,6 @@ fn managed_global(global: &Path) -> Result<bool> {
 }
 
 pub fn default_state(home: &Path, exe: &Path, global: &Path) -> Result<PathBuf> {
-
     ensure!(
         exe == Path::new(LEGACY_PACKAGE_EXECUTABLE) || paths::portable_bin(home, exe).is_some(),
         "Install the gpm package, use a stable, user-owned bin directory, or pass --state-dir."
@@ -159,11 +159,16 @@ fn remember(dir: &Path) -> Result<()> {
             after: Image::config(paths::text(&paths.state)?.as_bytes()),
         },
     )?;
-    println!("Reusing state at {}", paths.state.display());
+
+    println!(
+        "{} {}",
+        Tone::Success.stdout("Reusing state at"),
+        paths.state.display()
+    );
     Ok(())
 }
 
-pub fn choose(explicit: Option<&Path>) -> Result<()> {
+pub fn choose(ui: &mut Ui, explicit: Option<&Path>) -> Result<()> {
     if let Some(dir) = explicit {
         return remember(dir);
     }
@@ -171,28 +176,49 @@ pub fn choose(explicit: Option<&Path>) -> Result<()> {
     let exe = env::current_exe()?.canonicalize()?;
 
     let previous = installed_binaries(&home)?;
+
     for path in previous.iter().filter(|path| **path != exe) {
-        println!("Found existing gpm at {}", path.display());
+        println!(
+            "{} {}",
+            Tone::Heading.stdout("Found existing gpm at"),
+            path.display()
+        );
     }
     if let Some(dir) = selected(&home)? {
         check_existing(&dir)?;
-        println!("Reusing state at {}", dir.display());
+        println!(
+            "{} {}",
+            Tone::Success.stdout("Reusing state at"),
+            dir.display()
+        );
         return Ok(());
     }
     let known = known_states(&home, &exe, &previous)?;
     let default = shared(&home);
     if known.as_slice() == [default.as_path()] {
         check_existing(&default)?;
-        println!("Reusing state at {}", default.display());
+        println!(
+            "{} {}",
+            Tone::Success.stdout("Reusing state at"),
+            default.display()
+        );
         return Ok(());
     }
     if known.is_empty() && !managed_global(&paths::global_config(&home, &env::current_dir()?)?)? {
-        println!("New installations use state at {}", default.display());
+        println!(
+            "{} {}",
+            Tone::Heading.stdout("New installations use state at"),
+            default.display()
+        );
         return Ok(());
     }
 
     for dir in &known {
-        println!("Found saved state at {}", dir.display());
+        println!(
+            "{} {}",
+            Tone::Heading.stdout("Found saved state at"),
+            dir.display()
+        );
     }
     terminal::require().context(
         "State selection is required. Run `gpm state` in a terminal, or provide the existing directory with `--state-dir` (installer: `GITPROFILEMANAGER_STATE_DIR`).",
@@ -205,21 +231,30 @@ pub fn choose(explicit: Option<&Path>) -> Result<()> {
         "Enter another existing state directory".into(),
         "Cancel".into(),
     ]);
-    let choice = terminal::choice_at(
-        "Select which profiles and history to keep using",
+
+    let choice = ui.choose(
+        "State / Select which profiles and history to keep using",
         &options,
         0,
     )?;
-    if let Some(dir) = known.get(choice) {
-        remember(dir)
-    } else if choice == known.len() {
-        let dir = terminal::required_input("Existing state directory", "", |input| {
-            check_existing(Path::new(input)).map(|_| ())
-        })?;
-        remember(Path::new(&dir))
+    let dir = if let Some(dir) = choice.and_then(|index| known.get(index)) {
+        dir.clone()
+    } else if choice == Some(known.len()) {
+        let Some(dir) = ui.input(
+            "State / Reuse an existing directory",
+            "Existing state directory",
+            "",
+            |input| check_existing(Path::new(input)).map(|_| ()),
+        )?
+        else {
+            bail!("State selection canceled; no state was changed.");
+        };
+        PathBuf::from(dir)
     } else {
-        bail!("State selection canceled; no state was changed.")
-    }
+        bail!("State selection canceled; no state was changed.");
+    };
+    ui.suspend()?;
+    remember(&dir)
 }
 
 #[cfg(test)]
