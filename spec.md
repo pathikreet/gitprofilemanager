@@ -75,7 +75,7 @@ gh auth login --hostname github.com --git-protocol https
 gh auth login --hostname github.com --git-protocol https
 
 # 3. Work Enterprise account on GitHub Enterprise Server
-gh auth login --hostname gecgithub01.walmart.com --git-protocol https
+gh auth login --hostname github.example.com --git-protocol https
 
 # Verify all accounts are registered
 gh auth status
@@ -100,9 +100,9 @@ The tool generates helper settings like these only for routes where account sele
 ```ini
 [user]
     name = Work Name
-    email = work@walmart.com
+    email = work@example.com
 
-[credential "https://gecgithub01.walmart.com"]
+[credential "https://github.example.com"]
     helper =
     helper = !/opt/homebrew/bin/gh auth git-credential
 
@@ -144,9 +144,9 @@ When `osxkeychain` is selected, the tool generates these settings in manager-own
 ```ini
 [user]
     name = Work Name
-    email = work@walmart.com
+    email = work@example.com
 
-[credential "https://gecgithub01.walmart.com"]
+[credential "https://github.example.com"]
     username = WORK_ENT_USERNAME
 
 [credential "https://github.com"]
@@ -292,8 +292,8 @@ auto_switch_gh
 
 ```bash
 ssh-keygen -t ed25519 -C "personal@example.com" -f ~/.ssh/id_ed25519_personal
-ssh-keygen -t ed25519 -C "work@walmart.com" -f ~/.ssh/id_ed25519_work_cloud
-ssh-keygen -t ed25519 -C "work@walmart.com" -f ~/.ssh/id_ed25519_work_ent
+ssh-keygen -t ed25519 -C "work@example.com" -f ~/.ssh/id_ed25519_work_cloud
+ssh-keygen -t ed25519 -C "work@example.com" -f ~/.ssh/id_ed25519_work_ent
 
 # Store key passphrases in macOS Keychain
 ssh-add --apple-use-keychain ~/.ssh/id_ed25519_personal
@@ -319,7 +319,7 @@ Host github-work-cloud
     IdentityFile ~/.ssh/id_ed25519_work_cloud
 
 Host github-work-ent
-    HostName gecgithub01.walmart.com
+    HostName github.example.com
     User git
     AddKeysToAgent yes
     UseKeychain yes
@@ -342,11 +342,11 @@ Host github-work-ent
 ```ini
 [user]
     name = Work Name
-    email = work@walmart.com
+    email = work@example.com
 
 [url "git@github-work-cloud:"]
     insteadOf = git@github.com:
 
 [url "git@github-work-ent:"]
-    insteadOf = git@gecgithub01.walmart.com:
+    insteadOf = git@github.example.com:
 ```
