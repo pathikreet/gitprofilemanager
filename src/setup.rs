@@ -18,6 +18,8 @@ use crate::{
     ui::{Cancelled, MenuLayout, Row, Selection, Ui},
 };
 
+mod getting_started;
+
 #[derive(Clone, Copy)]
 pub enum Reconciliation {
     None,
@@ -87,6 +89,17 @@ enum RouteNode {
     Back,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewMode {
+    Guided,
+    Tree,
+}
+
+enum ReviewOutcome {
+    Approved(Box<Plan>),
+    Advanced,
+}
+
 pub struct Options<'a> {
     pub initial: &'a str,
 
@@ -103,14 +116,19 @@ pub fn wizard(
 
     discovered: &Discovery,
 ) -> Result<Option<Plan>> {
-    let result = Draft::new(current, options.initial, options.reconciliation).run(
-        ui,
-        paths,
-        git,
-        store,
-        options.initial,
-        discovered,
-    );
+
+    let result = if current.entries.is_empty() {
+        getting_started::run(ui, paths, git, store, current, options, discovered)
+    } else {
+        Draft::new(current, options.initial, options.reconciliation).run(
+            ui,
+            paths,
+            git,
+            store,
+            options.initial,
+            discovered,
+        )
+    };
     ui.suspend()?;
     match result {
         Ok(Some(plan)) => Ok(Some(plan)),
@@ -143,18 +161,25 @@ impl<'a> Draft<'a> {
             .map(|(_, node)| node)
             .find(|node| *node == SetupNode::Adopt)
             .unwrap_or_else(|| {
-                if self.profiles.entries[initial].routes.is_empty() {
+                if self
+                    .profiles
+                    .entries
+                    .get(initial)
+                    .is_some_and(|profile| profile.routes.is_empty())
+                {
                     expanded.insert(initial.into());
                     SetupNode::AddDirectory(initial.into())
                 } else if matches!(self.reconciliation, Reconciliation::New { .. })
                     && self.reconciliation_pending()
                 {
                     SetupNode::Reconcile
-                } else {
+                } else if self.profiles.entries.contains_key(initial) {
                     SetupNode::Profile(initial.into())
+                } else {
+                    SetupNode::Review
                 }
             });
-        if !terminal::on_path(&paths.exe) {
+        if !self.original.entries.is_empty() && !terminal::on_path(&paths.exe) {
             ui.document(
                 "Setup / PATH help",
                 &terminal::path_help(&paths.exe)?,
@@ -205,7 +230,7 @@ impl<'a> Draft<'a> {
 
                 SetupNode::GitHubCli => reconcile_gh(ui, paths, &mut self)?,
                 SetupNode::Adopt => {
-                    if let Some(name) = adopt_profile(ui, paths, &mut self, discovered)? {
+                    if let Some(name) = adopt_profile(ui, paths, &mut self, discovered, None)? {
                         expanded.insert(name.clone());
                         selected = SetupNode::Profile(name);
                     }
@@ -284,16 +309,14 @@ impl<'a> Draft<'a> {
                     )?;
                 }
                 SetupNode::Review => {
-                    if let Some(plan) = self.review(ui, paths, store)? {
-                        return Ok(Some(plan));
+                    if let Some(ReviewOutcome::Approved(plan)) =
+                        self.review(ui, paths, store, ReviewMode::Tree)?
+                    {
+                        return Ok(Some(*plan));
                     }
                 }
                 SetupNode::Cancel => {
-                    if ui.confirm(
-                        "Cancel setup?",
-                        "All staged changes will be discarded. Git configuration will not change.",
-                        "Discard draft and exit setup",
-                    )? {
+                    if confirm_cancel(ui)? {
                         return Ok(None);
                     }
                     selected = previous;
@@ -349,119 +372,83 @@ impl<'a> Draft<'a> {
         Ok(false)
     }
 
-    fn review(&self, ui: &mut Ui, paths: &Paths, store: &Store) -> Result<Option<Plan>> {
-        if let Some(issue) = self.review_issue() {
-            ui.document("Setup / Review blocked", &issue, false)?;
-            return Ok(None);
-        }
-        let mut desired = self.profiles.clone();
+    fn review(
+        &self,
+        ui: &mut Ui,
+        paths: &Paths,
+        store: &Store,
+        mode: ReviewMode,
+    ) -> Result<Option<ReviewOutcome>> {
 
-        let movement = if let Some((name, movement)) = &self.gh_move {
-            desired
-                .entries
-                .get_mut(name)
-                .context("The GitHub CLI destination profile is missing.")?
-                .gh_isolated = true;
-            Some(movement.clone())
-        } else {
-            None
+        let title = match mode {
+            ReviewMode::Guided => "Getting Started / Step 5 of 5 / Review and apply",
+            ReviewMode::Tree => "Setup / Review changes",
         };
-        let plan = match desired
-            .share_accounts(&paths.global)
-            .and_then(|()| store.edit_with_gh(paths, desired.clone(), movement))
-        {
-            Ok(plan) => plan,
-            Err(error) => {
-                ui.document("Setup / Cannot review", &format!("{error:#}"), false)?;
+
+        let prepared = self.prepare_review(paths, store);
+        let mut rows = match &prepared {
+            Ok((desired, plan)) if plan.is_empty() => {
+                if desired.entries.values().any(|profile| profile.gh_isolated) {
+                    let (_, plan) = prepared?;
+                    return Ok(Some(ReviewOutcome::Approved(Box::new(plan))));
+                }
+                ui.document(
+                    "Setup / Nothing to apply",
+                    "The draft matches the saved configuration.",
+                    false,
+                )?;
                 return Ok(None);
             }
+            Ok((desired, plan)) => self.review_sections(paths, desired, plan)?,
+            Err(error) => vec![Row::new("What needs attention", format!("{error:#}"))],
         };
-        if plan.is_empty() {
-            if desired.entries.values().any(|profile| profile.gh_isolated) {
-                return Ok(Some(plan));
-            }
-            ui.document(
-                "Setup / Nothing to apply",
-                "The draft matches the saved configuration.",
-                false,
-            )?;
-            return Ok(None);
-        }
-
-        let mut lines = vec![
-            "Draft preview. Nothing has been applied. Go back to edit, or continue to approval."
-                .into(),
-            "".into(),
-            "PROFILES AND FOLDERS".into(),
-        ];
-        for (name, root, route) in desired.routes() {
-            lines.push(format!("  {name} / {}", root.display()));
-            lines.push(format!("    Author: {} <{}>", route.name, route.email));
-            if let Some(rule) = desired.adopted.get(root) {
-                let action = if rule.in_place {
-                    "Manage in place and preserve original Git settings in"
-                } else {
-                    "Leave existing Git settings untouched in"
-                };
-                lines.push(format!("    {action} {}", rule.file.display()));
-            }
-            for (host, account) in &route.accounts {
-                lines.push(format!(
-                    "    {host}: {} ({})",
-                    account.user,
-                    account.method.label()
-                ));
-            }
-        }
-        if let Some(scope) = scope_label(&desired) {
-            lines.extend([
-                "".into(),
-                "EXISTING GIT SETTINGS".into(),
-                format!("  {scope}"),
-            ]);
-        }
-
-        if desired.prefer_profile_config || self.original.prefer_profile_config {
-            lines.extend([
-                "".into(),
-                "GIT PROFILE PRIORITY".into(),
-                if desired.prefer_profile_config {
-                    "  Prioritise profile settings in matching folders. Keep global settings as a fallback and leave GitHub CLI logins unchanged.".into()
-                } else {
-                    "  Keep the current priority and stop automatically moving profile settings ahead of global defaults.".into()
-                },
-            ]);
-        }
-
-        for (name, profile) in desired
-            .entries
-            .iter()
-            .filter(|(_, profile)| profile.gh_isolated)
-        {
-            lines.push(format!(
-                "  {name}: use a separate GitHub CLI config when signed in; otherwise use global."
+        let approval = prepared.is_ok().then(|| {
+            let index = rows.len();
+            rows.push(Row::new(
+                "Continue to approval",
+                "Confirm on the next screen to save the reviewed profiles and update Git configuration.",
             ));
-            if self
-                .gh_move
-                .as_ref()
-                .is_none_or(|(target, _)| target != name)
-                && gh_cli::active_config(profile.gh_dir(paths, name).as_deref())?.is_none()
-            {
-                lines.push(format!("    After applying and enabling profile-aware `gh`, run `gh auth login` from a {name} directory."));
+            index
+        });
+        let advanced = (mode == ReviewMode::Guided).then(|| {
+            let index = rows.len();
+            rows.push(Row::new(
+                "Open advanced setup",
+                "Add more profiles or edit the full draft in the setup tree.",
+            ));
+            index
+        });
+        let subtitle = if prepared.is_ok() {
+            "Nothing has been applied. Open a section to see the details, or go back to edit."
+        } else {
+            "Setup can't be applied yet. Open the issue for details, or go back to edit."
+        };
+        let mut selected = 0;
+        loop {
+            let Selection::Open(index) =
+                ui.menu(title, subtitle, &rows, selected, MenuLayout::Review)?
+            else {
+                return Ok(None);
+            };
+            selected = index;
+            if Some(index) == advanced {
+                return Ok(Some(ReviewOutcome::Advanced));
+            }
+            if Some(index) == approval {
+                if ui.confirm(
+                    "Apply changes?",
+                    "This saves the reviewed profiles and updates Git configuration.",
+                    "Apply changes",
+                )? {
+                    break;
+                }
+            } else {
+                let row = &rows[index];
+                ui.document(&format!("{title} / {}", row.label), &row.detail, false)?;
             }
         }
-        lines.extend(["".into(), "PROPOSED CHANGES".into()]);
-        lines.extend(plan.summary());
 
-        if !ui.document("Setup / Review changes", &lines.join("\n"), true)?
-            || !ui.confirm(
-                "Apply changes?",
-                "This saves the reviewed profiles and updates Git configuration.",
-                "Apply changes",
-            )?
-        {
-            return Ok(None);
-        }
+        let (desired, plan) = prepared?;
         let accounts = self.changed_accounts();
         if !accounts.is_empty() {
             let result =
@@ -484,19 +471,112 @@ impl<'a> Draft<'a> {
                 return Ok(None);
             }
         }
-        Ok(Some(plan))
+        Ok(Some(ReviewOutcome::Approved(Box::new(plan))))
+    }
+
+    fn prepare_review(&self, paths: &Paths, store: &Store) -> Result<(Profiles, Plan)> {
+        if let Some(issue) = self.review_issue() {
+            anyhow::bail!("{issue}");
+        }
+        let mut desired = self.profiles.clone();
+        let movement = if let Some((name, movement)) = &self.gh_move {
+            desired
+                .entries
+                .get_mut(name)
+                .context("The GitHub CLI destination profile is missing.")?
+                .gh_isolated = true;
+            Some(movement.clone())
+        } else {
+            None
+        };
+        desired.share_accounts(&paths.global)?;
+        let plan = store.edit_with_gh(paths, desired.clone(), movement)?;
+        Ok((desired, plan))
+    }
+
+    fn review_sections(&self, paths: &Paths, desired: &Profiles, plan: &Plan) -> Result<Vec<Row>> {
+        let mut folders = Vec::new();
+        for (name, root, route) in desired.routes() {
+            if !folders.is_empty() {
+                folders.push(String::new());
+            }
+            folders.push(format!("{name} / {}", path_label(paths, root)));
+            folders.push(format!("Commit author: {} <{}>", route.name, route.email));
+            if let Some(rule) = desired.adopted.get(root) {
+                let action = if rule.in_place {
+                    "Manage in place and preserve original Git settings in"
+                } else {
+                    "Leave existing Git settings untouched in"
+                };
+                folders.push(format!("{action} {}", path_label(paths, &rule.file)));
+            }
+            for (host, account) in &route.accounts {
+                folders.push(format!(
+                    "Git HTTPS sign-in for {host}: {} ({})",
+                    account.user,
+                    account.method.label()
+                ));
+            }
+        }
+
+        let mut git = Vec::new();
+        if let Some(scope) = scope_label(desired) {
+            git.push(scope);
+        }
+        git.push(if desired.prefer_profile_config {
+            "Use profile settings first in matching folders and keep global settings as a fallback."
+        } else if self.original.prefer_profile_config {
+            "Keep the current priority and stop automatically moving profile settings ahead of global defaults."
+        } else {
+            "Keep the current priority of Git settings."
+        });
+
+        let mut github = Vec::new();
+        for (name, profile) in desired
+            .entries
+            .iter()
+            .filter(|(_, profile)| profile.gh_isolated)
+        {
+            github.push(format!(
+                "{name}: use a separate GitHub CLI config when signed in; otherwise use global."
+            ));
+            if self
+                .gh_move
+                .as_ref()
+                .is_some_and(|(target, _)| target == name)
+            {
+                github.push(format!(
+                    "Move the existing global GitHub CLI config to {name}."
+                ));
+            } else if gh_cli::active_config(profile.gh_dir(paths, name).as_deref())?.is_none() {
+                github.push(format!("After applying and enabling profile-aware `gh`, run `gh auth login` from a {name} directory."));
+            }
+        }
+        if github.is_empty() {
+            github.push("Keep GitHub CLI sign-in as it is.".into());
+        }
+
+        Ok(vec![
+            Row::new("Profiles and folders", folders.join("\n")),
+            Row::new("Git settings", git.join("\n\n")),
+            Row::new("GitHub CLI sign-in", github.join("\n")),
+            Row::new("Files and folders to change", plan.summary().join("\n")),
+        ])
     }
 
     fn new(original: &'a Profiles, initial: &str, reconciliation: Reconciliation) -> Self {
-        let mut draft = Self {
+        let mut draft = Self::from_saved(original, reconciliation);
+        draft.stage_profile(initial);
+        draft
+    }
+
+    fn from_saved(original: &'a Profiles, reconciliation: Reconciliation) -> Self {
+        Self {
             original,
             profiles: original.clone(),
             reconciliation,
-
             gh_move: None,
-        };
-        draft.stage_profile(initial);
-        draft
+        }
     }
 
     fn stage_profile(&mut self, name: &str) {
@@ -758,6 +838,14 @@ impl<'a> Draft<'a> {
     }
 }
 
+fn confirm_cancel(ui: &mut Ui) -> Result<bool> {
+    ui.confirm(
+        "Cancel setup?",
+        "All staged changes will be discarded. Git configuration will not change.",
+        "Discard draft and exit setup",
+    )
+}
+
 fn reconcile_gh(ui: &mut Ui, paths: &Paths, draft: &mut Draft<'_>) -> Result<()> {
     enum Choice {
         Keep,
@@ -798,7 +886,7 @@ fn reconcile_gh(ui: &mut Ui, paths: &Paths, draft: &mut Draft<'_>) -> Result<()>
             ),
             Choice::Enable,
         ),
-        (Row::new("Back to setup tree", ""), Choice::Back),
+        (Row::new("Back", ""), Choice::Back),
     ]);
     let Some((_, choice)) = choose_node(ui, title, &subtitle, options, 0)? else {
         return Ok(());
@@ -807,7 +895,7 @@ fn reconcile_gh(ui: &mut Ui, paths: &Paths, draft: &mut Draft<'_>) -> Result<()>
         Choice::Keep => draft.gh_move = None,
         Choice::Back => {}
         Choice::Move | Choice::Enable => {
-            let mut profiles = vec![(Row::new("Back to setup tree", ""), None)];
+            let mut profiles = vec![(Row::new("Back", ""), None)];
             profiles.extend(
                 draft
                     .profiles
@@ -928,6 +1016,10 @@ fn reconcile(ui: &mut Ui, paths: &Paths, draft: &mut Draft<'_>) -> Result<()> {
         }
         Choice::Archive { work_only } => work_only,
     };
+    archive_original(paths, draft, work_only)
+}
+
+fn archive_original(paths: &Paths, draft: &mut Draft<'_>, work_only: bool) -> Result<()> {
     let suffix = if work_only {
         ".gitprofilemanager-original-work"
     } else {
@@ -946,34 +1038,47 @@ fn adopt_profile(
     paths: &Paths,
     draft: &mut Draft<'_>,
     discovery: &Discovery,
+    default_name: Option<&str>,
 ) -> Result<Option<String>> {
-    let mut options = vec![(Row::new("Back to setup tree", ""), None)];
+    let mut options = vec![(Row::new("Back", ""), None)];
     for (root, candidate) in &discovery.candidates {
         if draft.can_adopt(root) {
             let rule = &candidate.rule;
             options.push((
                 Row::new(
-                    format!("Adopt {}", root.display()),
+                    format!("Adopt {}", path_label(paths, root)),
                     format!(
-                        "Retain existing author and authentication configuration from {}.",
-                        rule.file.display()
+                        "Keep {} <{}> and existing sign-in settings from {}.",
+                        rule.author_name,
+                        rule.author_email,
+                        path_label(paths, &rule.file)
                     ),
                 ),
                 Some((root, rule)),
             ));
         }
     }
-    let Some((_, Some((root, rule)))) =
-        choose_node(ui, "Setup / Adopt existing Git profiles", "", options, 0)?
+    let Some((_, Some((root, rule)))) = choose_node(
+        ui,
+        "Setup / Adopt existing Git profiles",
+        "Adopting registers the folder with gpm without moving it or signing you in.",
+        options,
+        usize::from(default_name.is_some()),
+    )?
     else {
         return Ok(None);
     };
     let suggested = rule.suggested_profile(&paths.global);
-    let name = if suggested.is_empty() {
+    let name = if suggested.is_empty() || default_name.is_some() {
+        let default = if suggested.is_empty() {
+            default_name.unwrap_or("")
+        } else {
+            suggested
+        };
         let Some(name) = ui.input(
             "Setup / Adopt profile",
-            "Profile name for the existing Git route",
-            "",
+            "Give this set of Git settings a short label (for example: work or personal).",
+            default,
             profiles::validate_name,
         )?
         else {
@@ -985,21 +1090,41 @@ fn adopt_profile(
     };
 
     let mut rule = rule.clone();
-    rule.in_place = match ui.choose(
-        &format!("Setup / Manage {}", rule.file.display()),
-        &[
-            "Manage the original file in place; keep the original settings",
-            "Leave the original file untouched; write changes to a separate include",
-            "Back to setup tree",
+    rule.in_place = match choose_node(
+        ui,
+        "Setup / Keep the existing profile file",
+        &path_label(paths, &rule.file),
+        vec![
+            (
+                Row::new(
+                    "Manage the original file in place",
+                    "Keep the original settings and let gpm add settings to this file later.",
+                ),
+                Some(true),
+            ),
+            (
+                Row::new(
+                    "Leave the original file untouched",
+                    "gpm will use a separate config file if you change this profile later.",
+                ),
+                Some(false),
+            ),
+            (Row::new("Back", ""), None),
         ],
-        0,
+        usize::from(default_name.is_some()),
     )? {
-        Some(0) => true,
-        Some(1) => false,
+        Some((_, Some(in_place))) => in_place,
         _ => return Ok(None),
     };
     draft.stage_adoption(&name, root, &rule)?;
     Ok(Some(name))
+}
+
+fn path_label(paths: &Paths, path: &Path) -> String {
+    match path.strip_prefix(&paths.home) {
+        Ok(relative) => format!("~/{}", relative.display()),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 fn validate_root(paths: &Paths, profiles: &Profiles, name: &str, value: &str) -> Result<PathBuf> {
@@ -1025,6 +1150,36 @@ fn validate_root(paths: &Paths, profiles: &Profiles, name: &str, value: &str) ->
     Ok(root)
 }
 
+fn global_route(git: &Git) -> Result<Route> {
+    Ok(Route {
+        identity: None,
+        name: git
+            .config(None, &["--global", "--includes", "--get", "user.name"])?
+            .unwrap_or_default(),
+        email: git
+            .config(None, &["--global", "--includes", "--get", "user.email"])?
+            .unwrap_or_default(),
+        accounts: BTreeMap::new(),
+        settings: BTreeMap::new(),
+    })
+}
+
+fn prompt_author(ui: &mut Ui, title: &str, route: &Route) -> Result<Option<(String, String)>> {
+    let Some(name) = ui.input(title, "Name shown on Git commits", &route.name, |value| {
+        profiles::validated_value(value, "Git author name")
+    })?
+    else {
+        return Ok(None);
+    };
+    let Some(email) = ui.input(title, "Email shown on Git commits", &route.email, |value| {
+        profiles::validated_value(value, "Git author email")
+    })?
+    else {
+        return Ok(None);
+    };
+    Ok(Some((name, email)))
+}
+
 fn edit_route(
     ui: &mut Ui,
     git: &Git,
@@ -1037,18 +1192,7 @@ fn edit_route(
     let mut author_ready = existing.is_some();
     let mut route = match existing {
         Some(route) => route.clone(),
-        None => Route {
-            identity: None,
-            name: git
-                .config(None, &["--global", "--includes", "--get", "user.name"])?
-                .unwrap_or_default(),
-            email: git
-                .config(None, &["--global", "--includes", "--get", "user.email"])?
-                .unwrap_or_default(),
-            accounts: BTreeMap::new(),
-
-            settings: BTreeMap::new(),
-        },
+        None => global_route(git)?,
     };
 
     if existing.is_none() && !routes.is_empty() {
@@ -1156,16 +1300,7 @@ fn edit_route(
         };
         match node {
             RouteNode::Author => {
-                let Some(name) = ui.input(&title, "Git author name", &route.name, |value| {
-                    profiles::validated_value(value, "Git author name")
-                })?
-                else {
-                    continue;
-                };
-                let Some(email) = ui.input(&title, "Git author email", &route.email, |value| {
-                    profiles::validated_value(value, "Git author email")
-                })?
-                else {
+                let Some((name, email)) = prompt_author(ui, &title, &route)? else {
                     continue;
                 };
 

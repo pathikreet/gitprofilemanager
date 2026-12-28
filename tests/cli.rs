@@ -266,6 +266,7 @@ fn run_in_terminal(home: &Path, args: &[&str], keys: &[u8]) -> Result<String> {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::Stdio;
 
+    let exe = Path::new(env!("CARGO_BIN_EXE_gpm"));
     let mut script = command(Path::new("/usr/bin/script"), home);
     script
         .args([
@@ -281,6 +282,14 @@ fn run_in_terminal(home: &Path, args: &[&str], keys: &[u8]) -> Result<String> {
         .arg("--state-dir")
         .arg(home.join("state"));
     let mut script = script
+        .env(
+            "PATH",
+            std::env::join_paths([
+                exe.parent().unwrap(),
+                Path::new("/usr/bin"),
+                Path::new("/bin"),
+            ])?,
+        )
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
@@ -304,6 +313,148 @@ fn run_in_terminal(home: &Path, args: &[&str], keys: &[u8]) -> Result<String> {
     output.read_to_end(&mut terminal)?;
     assert!(script.wait()?.success(), "{terminal:?}");
     Ok(String::from_utf8(terminal)?.replace("\r\n", "\n"))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+
+fn getting_started_reuses_global_identity_and_leaves_existing_sign_in_alone() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let original = b"[user]\n\tname = Existing Author\n\temail = global@example.test\n[core]\n\tautocrlf = false\n";
+    fs::write(home.join(".gitconfig"), original)?;
+    let gh = home.join(".config/gh");
+    fs::create_dir_all(&gh)?;
+    let gh_config = b"git_protocol: ssh\n";
+    fs::write(gh.join("config.yml"), gh_config)?;
+
+    let terminal = run_in_terminal(
+        &home,
+        &["setup", "--plain"],
+        b"\n\n~/work\n\nwork@example.test\n\n\n\n1\n\n2\n\n3\n\n4\n\n5\n2\n",
+    )?;
+
+    let steps = [
+        "Getting Started / Step 1 of 5 / Start with your existing Git setup",
+        "Getting Started / Step 2 of 5 / Choose a folder",
+        "Getting Started / Step 3 of 5 / Keep your existing Git settings",
+        "Getting Started / Step 4 of 5 / GitHub CLI sign-in",
+        "Getting Started / Step 5 of 5 / Review and apply",
+        "Apply changes?",
+    ];
+    let mut remaining = terminal.as_str();
+    for step in steps {
+        remaining = remaining
+            .split_once(step)
+            .unwrap_or_else(|| panic!("Missing or out-of-order {step}:\n{terminal}"))
+            .1;
+    }
+
+    let (review, _) = terminal.split_once("Apply changes?").unwrap();
+    assert!(review.contains("Reuse my current Git name and email"));
+    assert!(review.contains("Commit author: Existing Author <work@example.test>"));
+    assert!(review.contains("Use profile settings first in matching folders"));
+    assert!(review.contains("Keep GitHub CLI sign-in as it is."));
+    assert!(review.contains("Proposed revision: 1"));
+    assert!(review.contains(&format!(
+        "create {}",
+        home.join(".gitconfig-work").display()
+    )));
+    assert_eq!(
+        fs::read(home.join(".gitconfig.gitprofilemanager-original"))?,
+        original
+    );
+    assert_eq!(fs::read(gh.join("config.yml"))?, gh_config);
+    assert!(home.join("state/manifest.json").is_file());
+
+    let git = |directory: &Path, args: &[&str]| {
+        command(Path::new("/usr/bin/git"), &home)
+            .arg("-C")
+            .arg(directory)
+            .args(args)
+            .output()
+    };
+    let work = home.join("work");
+    assert!(git(&work, &["init", "-q"])?.status.success());
+    for (directory, email) in [
+        (&work, "work@example.test\n"),
+        (&home, "global@example.test\n"),
+    ] {
+        let output = git(directory, &["config", "--get", "user.email"])?;
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout)?, email);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+
+fn getting_started_adopts_a_differently_named_profile_without_creating_work() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let original = b"[includeIf \"gitdir:~/personal/\"]\n\tpath = .gitconfig-personal\n";
+    let author = b"[user]\n\tname = Existing Author\n\temail = personal@example.test\n";
+    let source = home.join(".gitconfig-personal");
+    fs::write(home.join(".gitconfig"), original)?;
+    fs::write(&source, author)?;
+
+    let terminal = run_in_terminal(&home, &["setup", "--plain"], b"\n\n\n\n\n\n\n\n1\n\n5\n2\n")?;
+    assert!(terminal.contains("Continue with adopted folders"));
+    assert!(terminal.contains("Leave existing Git settings untouched in"));
+    assert!(!terminal.contains("Choose a folder for work"));
+    assert_eq!(fs::read(source)?, author);
+    assert!(fs::read(home.join(".gitconfig"))?.ends_with(original));
+    assert!(!home.join(".gitconfig-work").exists());
+    let profiles = cli(&home, &["list", "--plain"])?;
+    assert!(profiles.status.success());
+    let profiles = String::from_utf8(profiles.stdout)?;
+    assert!(profiles.contains("1 profile, 1 folder"), "{profiles}");
+    assert!(profiles.contains("personal@example.test"), "{profiles}");
+
+    let returning = run_in_terminal(
+        &home,
+        &["setup", "--profile", "personal", "--plain"],
+        b"0\n2\n",
+    )?;
+    assert!(
+        returning.contains("Setup / Configure profiles"),
+        "{returning}"
+    );
+
+    assert!(!returning.contains("Getting Started"));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+
+fn getting_started_can_go_back_and_cancel_without_writing_the_draft() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let home = sandbox.path().canonicalize()?;
+    let original = b"[user]\n\tname = Existing Author\n\temail = global@example.test\n";
+    fs::write(home.join(".gitconfig"), original)?;
+
+    let terminal = run_in_terminal(
+        &home,
+        &["setup", "--plain"],
+        b"\n\n~/work\n\n\n\n\n\n5\n0\n4\n\n0\n0\n0\n0\n0\n2\n",
+    )?;
+    let (_, after_declining) = terminal.split_once("Apply changes?").unwrap();
+    assert!(after_declining.contains("Proposed revision: 1"));
+    assert!(terminal.contains("Edit folder or commit identity"));
+    assert_eq!(
+        terminal
+            .matches("Step 1 of 5 / Start with your existing Git setup")
+            .count(),
+        2
+    );
+    assert!(terminal.contains("Setup canceled; Git configuration was not changed."));
+    assert_eq!(fs::read(home.join(".gitconfig"))?, original);
+    assert!(!home.join(".gitconfig-work").exists());
+    assert!(!home.join("work").exists());
+    assert!(!home.join("state").exists());
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

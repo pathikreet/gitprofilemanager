@@ -32,20 +32,21 @@ Run `gpm state` to find or select an existing history. The default is `~/Library
 
 ## Set up a profile
 
-1. Run `gpm setup --preview`, then `gpm setup` in an interactive terminal. Setup starts with `work`; for work-only, don't add another profile. Use **Add profile** for personal or custom profiles, or start with `gpm setup --profile personal`.
-2. If prompted to **Reconcile Git configuration** and you have existing directory rules, choose **Keep original settings in place (recommended)**. To register an existing rule without re-entering its identity, use [Adopt an existing profile](#adopt-an-existing-profile) below.
-3. Open **Profile: work → Add or register a directory** and enter its root, such as `~/Projects/Company`. No folder is preselected and no repositories are moved. Use separate roots for separate profiles; nested roots in the same profile can override identity or a host's account.
-4. Open **Git author identity** and choose the name and email that will appear on your **commits**. To select a login for **HTTPS Git**, open **Provider accounts → Add provider account** for each host. Enter just the hostname (no `https://`) and put your username in **Provider account name (login identity)**, never a password or token.
+Run `gpm setup` in an interactive terminal. When there are no saved profiles, the **Getting Started** wizard guides you through five steps:
 
-5. Choose **Save directory to draft → Review changes → Apply changes**. Drafts alone don't change config. Run `gpm list` to confirm the new roots, identities, and enrolled hosts.
+1. **Start with your existing Git setup.** If Git already has a compatible rule for a folder, [adopt it](#adopt-an-existing-profile). Otherwise, start with the name and email from your global Git config.
+2. **Choose a folder.** Confirm the adopted folders, or choose a root such as `~/Projects/Company` and confirm the name and email shown on commits. Keep your current Git sign-in unless you want `gpm` to select an HTTPS account for the folder. No repositories are moved.
+3. **Keep your existing Git settings.** Use the recommended choices to keep global settings as a fallback and leave existing directory rules in place. Only change the original scope if you want those settings limited to work folders.
+4. **GitHub CLI sign-in.** Keep `gh` as it is unless you want a [separate profile login](#profile-aware-gh). This does not set your Git commit identity or the account for Git pull and push.
+5. **Review and apply.** Open any section to check the draft: profiles and folders, Git settings, GitHub CLI sign-in, or exact file changes. Choose **Continue to approval**, then **Apply changes** to save. To add more profiles before approval, choose **Open advanced setup**. Run `gpm list` to see your saved profiles.
 
-In the setup tree, use **Up/Down** to select a row, **Left/Right** to fold or expand a profile, and **Enter** to open a row. **Esc** goes back. Use `gpm setup --plain` for numbered prompts and copyable output.
+Use **Up/Down** to select, **Enter** to continue, and **Esc** to go back. Use `gpm setup --plain` for numbered prompts and copyable output, or `gpm setup --preview` for read-only inspection. New profiles default to `work`; you can set a different name with `--profile personal`. After saving a profile, `gpm setup` opens the [editing tree](#walk-through-the-setup-tree).
 
 **Which credential method?** For GitHub, choose **GitHub CLI / Keychain**; setup can offer to install `gh` via Homebrew and guide you through sign-in. Decline any `gh` prompt to configure Git for you. For other HTTPS providers, choose an already-installed Git Credential Manager or a compatible macOS Keychain helper. Skip enrollment to keep existing authentication, including SSH. See the [setup and credential reference](#setup-and-credential-reference).
 
 ### Adopt an existing profile
 
-1. Run `gpm setup --preview` to see what can be adopted. In `gpm setup`, choose **Adopt existing Git profiles** and select the directory rule.
+1. Run `gpm setup --preview` to see what can be adopted. In **Getting Started**, choose **Adopt a folder already configured in Git** and select the directory rule. In the editing tree, choose **Adopt existing Git profiles**.
 2. Choose **Leave the original file untouched** for a separate override file, or **Manage the original file in place** if you want `gpm` to append settings to an eligible source. For an already adopted profile, use **Take ownership of …** in that profile's branch.
 
 3. Apply and verify with `gpm list` and `gpm check` in an actual checkout. Adoption and ownership do **not** enroll provider accounts. An adopted GHES checkout can keep its existing Git settings even if `gpm list` shows an enrolled GitHub.com account elsewhere in the profile. Add a host under **Provider accounts** only if you want `gpm` to manage it.
@@ -79,7 +80,7 @@ Use this when work has GitHub Enterprise Server and GitHub Enterprise Cloud logi
 
    For Bash, use `source /dev/fd/3 3<<<"$(gpm setup-shell)"`. If you already ran plain `gpm setup`, follow its **ACTION REQUIRED** `source` instruction after approving the launcher.
 
-2. Choose **Reconcile GitHub CLI configuration → Use a separate GitHub CLI login for a profile → personal**. Choose **Review changes**, apply them, then approve the separate shell launcher prompt. Adding an account under **Provider accounts** does not do this.
+2. In the **Getting Started** wizard’s **GitHub CLI sign-in** step, choose **Configure a profile login for GitHub CLI**. In the editing tree, open **Reconcile GitHub CLI configuration**. Then choose **Use a separate GitHub CLI login for a profile → personal**. Review and apply, then approve the separate shell launcher prompt. Adding an account under **Provider accounts** does not do this.
 3. Run `type -a gh` in the same terminal. The `gitprofilemanager-gh-bin/gh` launcher must be first. **Don't sign in until it is**; if the real binary or an alias wins, the command can bypass the profile. If you declined launcher activation, rerun setup and review/apply again, even if the profile settings are already saved.
 4. If personal is already active globally, switch global `gh` back to work. Use the **real** binary's path from `type -a gh`, not the launcher. Set the example values below to your real binary, Cloud hostname, and work login:
 
@@ -300,7 +301,7 @@ In an interactive terminal, use **Page Up/Page Down** to scroll command results 
 
 | Command | Syntax | What it does |
 | --- | --- | --- |
-| [`setup`](#gpm-setup) | `gpm setup [--profile <PROFILE> \| --migrate] [--preview]` | Open the setup tree, inspect Git configuration, or migrate all saved profiles to named files. |
+| [`setup`](#gpm-setup) | `gpm setup [--profile <PROFILE> \| --migrate] [--preview]` | Open Getting Started, edit profiles, inspect Git configuration, or migrate saved profiles to named files. |
 | [`setup-shell`](#profile-aware-gh-details) | `source <(gpm setup-shell)` (zsh) | Set up profile-aware `gh` in the current shell. Run `gpm setup-shell -h` for the Bash example. Running `gpm setup-shell` alone only prints the script. |
 | [`list`](#gpm-list) | `gpm list` | List managed profiles, directories, author identities, and provider accounts offline. |
 | [`check`](#gpm-check) | `gpm check [<REPOSITORY>] [--network]` | Show effective Git identity and HTTPS routing. Defaults to the current directory. |
@@ -357,9 +358,11 @@ gpm setup
 gpm setup --profile personal
 ```
 
-Use `--preview` to inspect existing Git configuration without opening the wizard or writing state. Run `gpm setup` in an interactive terminal to start with `work`; it does not automatically add `personal`. Use `--profile personal` to open the setup tree with `personal` instead. To edit an existing profile, pass its name and open its existing directory branch.
+Use `--preview` to inspect existing Git configuration without opening the wizard or writing state. If there are no saved profiles, `gpm setup` opens the [Getting Started wizard](#set-up-a-profile). A new profile defaults to `work`; change that with `--profile personal`. To edit an existing profile, pass its name and open its directory branch.
 
 ##### Walk through the setup tree
+
+Setup opens this tree when profiles are already saved or you choose **Open advanced setup** in the **Getting Started** review step.
 
 The **Next** prompt tells you what still needs attention, and **Draft only** shows how many profiles and folders are in the draft. Use **Profiles and folders** to edit where each profile applies, **Git and GitHub settings** for global configuration and login choices, and **Review and finish** to inspect and approve the changes. A new profile opens with **Add or register a directory** selected unless setup finds an existing Git profile you can reuse.
 
@@ -374,7 +377,7 @@ Use **Up/Down** or `k`/`j` to select a row, **Enter** to open it, and **Left/Rig
 5. Choose **Save directory to draft**. You can add another directory or go back to the setup tree and choose **Add profile**. Profile names use lowercase ASCII letters, digits, hyphens, or underscores, up to 48 characters.
 
 6. Open **Reconcile GitHub CLI configuration** if you want to [move or set up a separate login](#profile-aware-gh). The default keeps the global config as-is.
-7. Choose **Review changes**. Scroll through the changes, press **Enter** to continue to the separate approval screen, and choose **Apply changes**. Going back keeps staged routes. **Discard this profile's draft changes** restores a saved profile or removes a new draft profile. **Cancel setup** leaves Git and GitHub CLI configuration unchanged.
+7. Choose **Review changes** and open the sections you want to inspect. Choose **Continue to approval**, then **Apply changes**. Going back keeps staged routes. **Discard this profile's draft changes** restores a saved profile or removes a new draft profile. **Cancel setup** leaves Git and GitHub CLI configuration unchanged.
 
 For example, to set up work and personal together, enter `~/Projects/Company` for `work`, return to **Setup tree**, choose **Add profile**, and enter `~/Projects/Side Projects` for `personal`. Review once, then run `gpm list` to see both profiles and the paths you chose. If all you need is work, don't add a second profile.
 
@@ -395,7 +398,7 @@ To edit a profile later, run `gpm setup --profile work` (replace `work` with the
 
 ##### Adopt an existing directory profile
 
-Run `gpm setup --preview` to see whether Git has adoptable rules. You can run it outside the directories those rules match. Then run `gpm setup --profile personal` (or omit `--profile` to start with `work`) and open **Adopt existing Git profiles**. Select each directory you want to adopt. For example, a rule pointing to `~/.gitconfig-work` is offered as `work` even when you started setup for `personal`.
+Run `gpm setup --preview` to see whether Git has adoptable rules. You can run it outside the directories those rules match. In **Getting Started**, adopt folders in **Start with your existing Git setup**; after the first setup, use **Adopt existing Git profiles** in the tree. A rule pointing to `~/.gitconfig-work` suggests the label `work` regardless of `--profile`.
 
 You don't need to re-enter the directory or author, or sign in again. Finish configuring any new profiles you want, or discard an empty draft you don't need, then select **Review changes**. If the rule is already wired directly into the global config, adoption records it in state and adds or moves the management comment to the top if needed. If the original rules were previously moved into a globally included archive, the review shows them returning to the global file in their original order. After approval, use `gpm list` to see the adopted profile and `gpm check <repository>` to check the settings Git actually applies. For an already managed setup, `gpm setup --migrate --preview` shows the comment move without applying it or asking you to sign in again.
 
@@ -618,7 +621,7 @@ If a managed file was edited outside `gpm` and the change conflicts with recover
 | --- | --- |
 | `gpm` isn't found | Try `"$HOME/.local/bin/gpm" --version`, then [check the PATH setting](#add-the-per-user-install-to-path). For a manual install, use the actual path you selected. |
 | Setup needs a state directory | Supply `--state-dir` or `GITPROFILEMANAGER_STATE_DIR` if you are running from a build directory or another location with no default. Use a private path you own. |
-| The setup tree won't open | Run it in an interactive terminal. Use `gpm setup --preview` if you only need read-only inspection. |
+| Interactive setup won't open | Run it in an interactive terminal. Use `gpm setup --preview` if you only need read-only inspection. |
 | Review says a directory or reconciliation step is missing | Finish or discard the incomplete profile branch. If you selected work-only scope, make sure your draft contains a complete `work` profile or choose global scope. |
 | The correct directory has the wrong commit email | Run `gpm check <repository>` and look at the config origin. Check whether a local override or a different Git directory (for example a linked worktree) is affecting selection. |
 | GitHub HTTPS login is rejected | Confirm the hostname and login, check `gh auth status`, and check for a token override or a login not stored in Keychain. Do not include real tokens or credential output in a support request. |

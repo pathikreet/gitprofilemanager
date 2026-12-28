@@ -14,27 +14,23 @@ The default release is not Apple Developer ID-signed or notarized. If a release 
 
 Building from source is optional: run `cargo install --path . --locked` with a native Rust toolchain. See [where state lives](./docs/user-guide.md#choose-where-state-lives) before switching between installation methods.
 
-## First use
+## Getting Started
 
-**26-second setup demo:** Set up Git for a work folder, from choosing the folder to reviewing and applying your changes.
+Run `gpm setup` and follow five steps. Use `gpm setup --preview` first if you just want to inspect your existing config.
 
-[![Setup demo: choose a project folder, set your commit name and email, review the draft, and approve the changes.](./docs/assets/setup-demo.gif)](./docs/assets/setup-demo.gif)
+[![Getting Started demo: reuse your Git identity, choose a folder, keep your current sign-in, and review and apply the changes.](./docs/assets/getting-started.gif)](./docs/assets/getting-started.gif)
 
-Follow along with the steps below:
+1. **Start with your existing Git setup.** Adopt a folder Git already knows about, or reuse your global Git name and email.
+2. **Choose a folder.** If you haven't adopted one, pick where you keep your repositories and confirm your commit name and email. Changing how Git signs in over HTTPS is optional.
+3. **Keep your existing Git settings.** For a new folder, you can use its profile settings first and keep global settings as a fallback. Adopted folders keep their existing Git rules by default.
+4. **GitHub CLI sign-in.** Keep `gh` as it is unless you want a separate login. This is independent of your commit identity and Git sign-in.
+5. **Review and apply.** Browse the proposed settings and file changes by section, then choose **Continue to approval**. Going back keeps your draft; canceling writes nothing. Run `gpm list` and `gpm check <repository>` to verify your setup.
 
-1. Run `gpm setup --preview` to inspect Git without creating files.
-2. Run `gpm setup` to open the setup tree. It starts with `work`; choose **Add profile** to draft `personal` or any custom profile in the same session. Use `gpm setup --profile <name>` to start with a different profile.
-
-3. Follow the **Next** prompt at the top of setup. In **Profiles and folders**, choose **Add or register a directory**, then set the commit name and email and, optionally, **Provider accounts**. **Up/Down** moves, **Enter** opens, **Left/Right** folds or expands profiles, and **Esc** goes back. Save the folder to the draft. Compatible folders share `~/.gitconfig-<profileName>`; named identities use `~/.gitconfig-<profileName>.<identityName>`. Subroots inherit provider routes unless overridden, and overlapping roots must belong to the same profile.
-4. If setup finds an unmanaged global config, choose how to preserve it under **Reconcile Git configuration**. A work-only include changes where existing settings apply. Choose **Review changes** to see a single plan, then **Apply changes** to approve it. Going back keeps the draft, and canceling applies nothing.
-
-5. Run `gpm list` to browse saved profiles, or `gpm list --plain` to see folders and their settings grouped by profile in one text report. Run `gpm check <repository>` to see what a checkout actually uses. Add `--network` to check origin read access and the configured GitHub Keychain account.
-
-**Profile first, global as fallback.** Choose **Git profile priority → Prioritise profile settings** so Git uses the name, email, and managed HTTPS account you set for a profile's folders. Global Git settings still apply outside those folders and for anything the profile doesn't set. GPM keeps the profile settings in their existing file, such as `~/.gitconfig-work`. See the [profile precedence ADR](./docs/adr/0002-profile-first-git-configuration.md).
+The default name for a new profile is `work`; use `gpm setup --profile <name>` for a different one. To add more profiles before applying, choose **Open advanced setup** at review. After you save your first profile, `gpm setup` opens the editing tree.
 
 In an interactive terminal, `gpm` opens full-screen views for command results, previews, and approvals. Use `gpm --plain <command>` for terminal text and numbered prompts with color instead of full-screen views. Set `NO_COLOR=1` for monochrome. Piped and redirected streams contain no terminal color codes.
 
-If GitHub CLI is selected, the tool can install it using Homebrew after approval and guides the user through missing Keychain logins. Under **Reconcile GitHub CLI configuration**, keep your global login, move the existing config into a profile, or set up a separate profile login. To [enable profile-aware `gh` in your current shell](./docs/user-guide.md#profile-aware-gh), start setup with `source <(gpm setup-shell)` in zsh or use the Bash invocation in the guide. After you approve the PATH change, setup sources the updated file automatically without starting another shell. Keep using ordinary `gh`: it prefers the profile login and falls back to global if the profile has none. Git credential requests are pinned to the selected host and username. Use `gpm clone <https-url> <destination>` for a managed account when the initial clone needs an explicit route.
+If you select the GitHub CLI credential method for Git HTTPS, `gpm` can offer to install `gh` and help with missing Keychain logins. To [enable profile-aware `gh` in your current shell](./docs/user-guide.md#profile-aware-gh), start setup with `source <(gpm setup-shell)` in zsh or use the Bash invocation in the guide. After you approve the PATH change, ordinary `gh` prefers the profile login and falls back to global if the profile has none. Use `gpm clone <https-url> <destination>` for a managed account when the initial clone needs an explicit Git credential route.
 
 ## Recovery and removal
 
