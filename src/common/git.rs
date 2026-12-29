@@ -275,7 +275,10 @@ pub fn config_snapshot(bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
 pub fn single_line(bytes: Vec<u8>, description: &str) -> Result<String> {
     let value =
         String::from_utf8(bytes).with_context(|| format!("{description} is not valid UTF-8"))?;
-    let value = value.strip_suffix('\n').unwrap_or(&value);
+    let value = value
+        .strip_suffix('\n')
+        .map(|s| s.strip_suffix('\r').unwrap_or(s))
+        .unwrap_or(&value);
     ensure!(
         !value.is_empty() && !value.chars().any(char::is_control),
         "Invalid {description}"
@@ -359,4 +362,23 @@ pub fn conditional(root: &Path, path: &Path) -> Result<String> {
         quote(&key),
         quote(paths::text(path)?)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_line_strips_lf_and_crlf_only() -> Result<()> {
+        assert_eq!(single_line(b"https://example.com\n".to_vec(), "url")?, "https://example.com");
+        assert_eq!(
+            single_line(b"https://example.com\r\n".to_vec(), "url")?,
+            "https://example.com"
+        );
+        assert_eq!(single_line(b"plain".to_vec(), "url")?, "plain");
+        assert!(single_line(b"\r\n".to_vec(), "url").is_err());
+        assert!(single_line(b"bare-cr\r".to_vec(), "url").is_err());
+        assert!(single_line(b"two\nlines\n".to_vec(), "url").is_err());
+        Ok(())
+    }
 }

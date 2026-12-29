@@ -20,6 +20,11 @@ jobs:
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
+          - runner: ubuntu-24.04
+            arch: x86_64
+          # Native arm64 standard hosted runners are available for public repositories.
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
@@ -71,13 +76,39 @@ jobs:
           esac
           printf 'publish=%s\n' "$publish" >> "$GITHUB_OUTPUT"
 
-  release:
-
+  prepare-release:
     if: needs.release-intent.outputs.publish == 'true'
     needs: [test, release-intent]
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare the release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          commit=$(git rev-parse HEAD)
+          if [ "$(git rev-parse "$RELEASE_SHA^{commit}")" != "$commit" ]; then
+            printf 'Release checkout does not match the event commit.\n' >&2
+            exit 1
+          fi
+          tag=$(sh scripts/prepare-release.sh --reserve "$GITHUB_RUN_ID")
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    if: needs.prepare-release.outputs.tag != ''
+    needs: [prepare-release]
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
         with:
@@ -92,36 +123,24 @@ jobs:
             ~/.cargo/registry/cache
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
 
-      - name: Prepare the release version
-        id: version
+      - name: Set release version
         env:
-
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ github.sha }}
-        run: |
-          set -eu
-          commit=$(git rev-parse HEAD)
-          if [ "$(git rev-parse "$RELEASE_SHA^{commit}")" != "$commit" ]; then
-            printf 'Release checkout does not match the event commit.\n' >&2
-            exit 1
-          fi
-          tag=$(sh scripts/prepare-release.sh --reserve "$GITHUB_RUN_ID")
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: sh scripts/prepare-release.sh "$RELEASE_TAG"
 
       - name: Install Rust build targets
-        if: steps.version.outputs.tag != ''
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Package the portable macOS ZIP
-        if: steps.version.outputs.tag != '' && vars.PUBLISH_SIGNED_MACOS_PKG != 'true'
+        if: vars.PUBLISH_SIGNED_MACOS_PKG != 'true'
         env:
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: sh scripts/package-release.sh "$RELEASE_TAG"
 
       - name: Sign, notarize, and package the universal binary
-        if: steps.version.outputs.tag != '' && vars.PUBLISH_SIGNED_MACOS_PKG == 'true'
+        if: vars.PUBLISH_SIGNED_MACOS_PKG == 'true'
         env:
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
           APPLE_CERTIFICATES_P12_BASE64: ${{ secrets.APPLE_CERTIFICATES_P12_BASE64 }}
           APPLE_CERTIFICATES_PASSWORD: ${{ secrets.APPLE_CERTIFICATES_PASSWORD }}
           APPLE_APPLICATION_IDENTITY: ${{ secrets.APPLE_APPLICATION_IDENTITY }}
@@ -156,21 +175,96 @@ jobs:
           umask 022
           sh scripts/package-release.sh --signed "$RELEASE_TAG"
 
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: |
+            dist/gpm-*-universal-apple-darwin.zip
+            dist/gpm-*-universal-apple-darwin.zip.sha256
+            dist/gpm-*-universal-apple-darwin.pkg
+            dist/gpm-*-universal-apple-darwin.pkg.sha256
+          if-no-files-found: error
+
+  build-linux:
+    if: needs.prepare-release.outputs.tag != ''
+    needs: [prepare-release]
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Set release version
+        env:
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: sh scripts/prepare-release.sh "$RELEASE_TAG"
+
+      - name: Package Linux release archive
+        env:
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: sh scripts/package-release.sh --target "$TARGET" "$RELEASE_TAG"
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-${{ matrix.target }}
+          path: |
+            dist/gpm-*-${{ matrix.target }}.tar.gz
+            dist/gpm-*-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    if: needs.prepare-release.outputs.tag != ''
+    needs: [prepare-release, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Publish GitHub release
-        if: steps.version.outputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
           PUBLISH_SIGNED_MACOS_PKG: ${{ vars.PUBLISH_SIGNED_MACOS_PKG }}
         run: |
           set -eu
-          release="gpm-${RELEASE_TAG}-universal-apple-darwin"
-          set -- "dist/$release.zip" "dist/$release.zip.sha256"
-          notes="Portable macOS ZIP (Apple Silicon and Intel). The binary is not Apple Developer ID-signed or notarized. No .pkg installer is included."
+          mac_release="gpm-${RELEASE_TAG}-universal-apple-darwin"
+          linux_x64="gpm-${RELEASE_TAG}-x86_64-unknown-linux-gnu"
+          linux_arm64="gpm-${RELEASE_TAG}-aarch64-unknown-linux-gnu"
+          set -- \
+            "dist/$mac_release.zip" "dist/$mac_release.zip.sha256" \
+            "dist/$linux_x64.tar.gz" "dist/$linux_x64.tar.gz.sha256" \
+            "dist/$linux_arm64.tar.gz" "dist/$linux_arm64.tar.gz.sha256"
+          notes="Downloads for macOS (universal Apple Silicon and Intel) and Linux / WSL (x86_64 and aarch64 GNU tar.gz archives with SHA-256 checksums). The macOS binary is not Apple Developer ID-signed or notarized, and no .pkg installer is included."
           if [ "$PUBLISH_SIGNED_MACOS_PKG" = true ]; then
-            set -- "$@" "dist/$release.pkg" "dist/$release.pkg.sha256"
-
-            notes="Developer ID-signed and Apple-notarized macOS downloads for Apple Silicon and Intel. The .pkg installs to ~/.local/bin/gpm for the current user, sets up login-shell PATH, and retargets the selected history's managed helpers to the new copy when needed. It keeps older binaries and rollback history."
+            set -- "$@" "dist/$mac_release.pkg" "dist/$mac_release.pkg.sha256"
+            notes="Downloads for macOS (Developer ID-signed and Apple-notarized universal Apple Silicon and Intel .zip and .pkg) and Linux / WSL (x86_64 and aarch64 GNU tar.gz archives with SHA-256 checksums). The macOS .pkg installs to ~/.local/bin/gpm for the current user, sets up login-shell PATH, and retargets the selected history's managed helpers to the new copy when needed. It keeps older binaries and rollback history."
           fi
+          for asset in "$@"; do
+            test -f "$asset"
+          done
           gh release create "$RELEASE_TAG" --verify-tag --generate-notes --notes "$notes" "$@"

@@ -10,25 +10,55 @@ For all commands, options, and edge cases, expand the relevant section in the [f
 
 ### Install from the terminal
 
-1. On an Apple Silicon or Intel Mac with Git installed, run the command below. It runs the [installer](../scripts/install.sh) only after download succeeds. The installer verifies the release ZIP checksum and installs to `~/.local/bin/gpm`; no administrator access, Rust, or Homebrew is required.
+1. `gpm` supports Apple Silicon and Intel macOS, Linux (`x86_64` and `aarch64`, glibc), and Windows WSL2 (with `$HOME` on `ext4`). With Git installed, run the single-command installer for your environment. The [shell installer](../scripts/install.sh) verifies the release archive checksum (`.zip` on macOS, `.tar.gz` on Linux/WSL) and installs to `~/.local/bin/gpm`; no administrator access, Rust, or Homebrew is required.
 
-   ```sh
-   (tmp=$(mktemp) && trap 'rm -f -- "$tmp"' EXIT &&
-     curl -fsSL --proto '=https' --proto-redir '=https' -o "$tmp" \
-       https://raw.githubusercontent.com/pathikreet/gitprofilemanager/main/scripts/install.sh &&
-     /bin/sh "$tmp")
-   ```
+   - **macOS, Linux, or inside WSL:**
 
-2. Open a new terminal and run `command -v gpm` and `gpm --version`. If `gpm` isn't found, run `"$HOME/.local/bin/gpm" add-to-path`, approve the change, and reopen the terminal. If an old copy wins, use the new binary by full path.
+     ```sh
+     curl -fsSL https://raw.githubusercontent.com/pathikreet/gitprofilemanager/main/scripts/install.sh | sh
+     ```
+
+     To install a specific release version:
+
+     ```sh
+     curl -fsSL https://raw.githubusercontent.com/pathikreet/gitprofilemanager/main/scripts/install.sh | sh -s -- v0.1.0
+     ```
+
+   - **Windows PowerShell (installs into WSL):**
+
+     The [PowerShell installer](../scripts/install.ps1) installs `gpm` into your WSL distro (Git for Windows is managed separately):
+
+     ```powershell
+     irm https://raw.githubusercontent.com/pathikreet/gitprofilemanager/main/scripts/install.ps1 | iex
+     ```
+
+     To pin a version or select a specific distro:
+
+     ```powershell
+     $env:GPM_VERSION = '0.1.0'; $env:GPM_DISTRO = 'Ubuntu'; irm https://raw.githubusercontent.com/pathikreet/gitprofilemanager/main/scripts/install.ps1 | iex
+     ```
+
+     When running the script file directly, you can pass `-Version`, `-Distro`, and `-DryRun`:
+
+     ```powershell
+     .\scripts\install.ps1 -Version 0.1.0 -Distro Ubuntu
+     ```
+
+2. Open a new terminal (or WSL shell) and run `command -v gpm` and `gpm --version`. If `gpm` isn't found, run `"$HOME/.local/bin/gpm" add-to-path`, approve the change, and reopen the terminal. If an old copy wins, use the new binary by full path.
 3. Run `gpm setup --preview` before changing anything.
 
 **Upgrade:** Rerun the same installer. Reuse your existing history when prompted, then run `gpm history` to confirm your revisions are still there. The installer updates managed helper paths when switching from an old installation. For a manually moved binary or conflicting edits, see [installation migration](#state-and-installation-migration).
 
-**Download blocked or timed out?** If the release files are reachable in your browser, [verify and install the ZIP manually](#optional-install-the-zip-manually). The default ZIP is not Developer ID-signed or notarized. If macOS blocks it, use a [signed `.pkg` when available](#optional-install-the-signed-pkg) or [build from source](#optional-build-from-source).
+**Download blocked or timed out?** If the release files are reachable in your browser, [verify and install the ZIP manually](#optional-install-the-zip-manually) (macOS). The default macOS ZIP is not Developer ID-signed or notarized. If macOS blocks it, use a [signed `.pkg` when available](#optional-install-the-signed-pkg) (macOS only) or [build from source](#optional-build-from-source).
 
 ### Choose where state lives
 
-Run `gpm state` to find or select an existing history. The default is `~/Library/Application Support/GitProfileManager`. For a known custom location, use `gpm state --state-dir "/path/to/original/state"`. Do not initialize a second history against the same managed Git config. Keep the state directory private and retain it across upgrades and uninstall. See [state selection and overrides](#state-and-installation-migration).
+Run `gpm state` to find or select an existing history. The default location depends on the platform:
+
+- **macOS:** `~/Library/Application Support/GitProfileManager`
+- **Linux / WSL:** `${XDG_STATE_HOME:-$HOME/.local/state}/gitprofilemanager` (`XDG_STATE_HOME` is honored only when set, non-empty, and absolute; otherwise `~/.local/state/gitprofilemanager`)
+
+For a known custom location, use `gpm state --state-dir "/path/to/original/state"`. Do not initialize a second history against the same managed Git config. Keep the state directory private and retain it across upgrades and uninstall. See [state selection and overrides](#state-and-installation-migration).
 
 ## Set up a profile
 

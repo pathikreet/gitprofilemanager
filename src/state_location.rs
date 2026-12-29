@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::{
     common::{
         files::{self, Change, Image},
-        paths::{self, LEGACY_PACKAGE_EXECUTABLE, Paths, STATE_MANIFEST, USER_BIN},
+        paths::{self, Paths, STATE_MANIFEST, USER_BIN},
         process,
         terminal::{self, Tone},
     },
@@ -21,8 +21,38 @@ use crate::{
 const CHOICE_FILE: &str = ".gitprofilemanager-state-dir";
 const CHOOSE: &str = "Run `gpm state` to select an existing state directory, or pass `--state-dir` to use one for this command.";
 
+fn legacy_package_executable() -> Option<&'static Path> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(Path::new(paths::LEGACY_PACKAGE_EXECUTABLE))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 fn shared(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/GitProfileManager")
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/Application Support/GitProfileManager")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        xdg_state_dir(home, env::var_os("XDG_STATE_HOME").as_deref())
+    }
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn xdg_state_dir(home: &Path, xdg_state_home: Option<&std::ffi::OsStr>) -> PathBuf {
+    xdg_state_home
+        .filter(|value| !value.is_empty())
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .map_or_else(
+            || home.join(".local/state/gitprofilemanager"),
+            |path| path.join("gitprofilemanager"),
+        )
 }
 
 fn has_manifest(dir: &Path) -> Result<bool> {
@@ -55,10 +85,10 @@ fn known_states(home: &Path, exe: &Path, previous: &[PathBuf]) -> Result<Vec<Pat
 }
 
 pub fn installed_binaries(home: &Path) -> Result<Vec<PathBuf>> {
-    let standard = [
-        PathBuf::from(LEGACY_PACKAGE_EXECUTABLE),
-        home.join(USER_BIN).join("gpm"),
-    ];
+    let mut standard = vec![home.join(USER_BIN).join("gpm")];
+    if let Some(legacy) = legacy_package_executable() {
+        standard.insert(0, legacy.to_path_buf());
+    }
     let mut found = Vec::new();
     for path in process::on_path("gpm").chain(
         standard
@@ -110,10 +140,14 @@ fn managed_global(global: &Path) -> Result<bool> {
 }
 
 pub fn default_state(home: &Path, exe: &Path, global: &Path) -> Result<PathBuf> {
-    ensure!(
-        exe == Path::new(LEGACY_PACKAGE_EXECUTABLE) || paths::portable_bin(home, exe).is_some(),
+    let supported = legacy_package_executable().is_some_and(|legacy| exe == legacy)
+        || paths::portable_bin(home, exe).is_some();
+    let missing_install_message = if cfg!(target_os = "macos") {
         "Install the gpm package, use a stable, user-owned bin directory, or pass --state-dir."
-    );
+    } else {
+        "Install gpm in a stable, user-owned bin directory, or pass --state-dir."
+    };
+    ensure!(supported, "{missing_install_message}");
     if let Some(dir) = selected(home)? {
         return Ok(dir);
     }
@@ -267,10 +301,10 @@ mod tests {
         let home = sandbox.path().canonicalize()?;
         let global = home.join(".gitconfig");
         let legacy = home.join(".local/bin/.gitprofilemanager");
-        let executables = [
-            PathBuf::from(LEGACY_PACKAGE_EXECUTABLE),
-            home.join(USER_BIN).join("gpm"),
-        ];
+        let mut executables = vec![home.join(USER_BIN).join("gpm")];
+        if let Some(legacy) = legacy_package_executable() {
+            executables.insert(0, legacy.to_path_buf());
+        }
         for exe in &executables {
             assert_eq!(default_state(&home, exe, &global)?, shared(&home));
         }
@@ -292,5 +326,24 @@ mod tests {
         }
         assert!(!shared(&home).exists());
         Ok(())
+    }
+
+    #[test]
+    fn xdg_state_dir_respects_spec() {
+        use std::ffi::OsStr;
+
+        let home = Path::new("/home/alice");
+        let default = home.join(".local/state/gitprofilemanager");
+        assert_eq!(xdg_state_dir(home, None), default);
+        assert_eq!(xdg_state_dir(home, Some(OsStr::new(""))), default);
+        assert_eq!(xdg_state_dir(home, Some(OsStr::new("relative"))), default);
+        assert_eq!(
+            xdg_state_dir(home, Some(OsStr::new("./state"))),
+            default
+        );
+        assert_eq!(
+            xdg_state_dir(home, Some(OsStr::new("/var/lib/alice-state"))),
+            PathBuf::from("/var/lib/alice-state/gitprofilemanager")
+        );
     }
 }

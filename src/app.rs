@@ -21,13 +21,25 @@ use crate::{
     ui::{MenuLayout, Row, Selection, Ui},
 };
 
-pub fn run(paths: &Paths, operation: Operation, plain: bool, findings: &[String]) -> Result<()> {
+pub fn run(
+    paths: &Paths,
+    operation: Operation,
+    plain: bool,
+    findings: &[String],
+    allow_insecure_gh_token_file: bool,
+) -> Result<()> {
     Ui::run(plain, findings, |ui| {
-        run_command(ui, paths, operation, plain)
+        run_command(ui, paths, operation, plain, allow_insecure_gh_token_file)
     })
 }
 
-fn run_command(ui: &mut Ui, paths: &Paths, operation: Operation, plain: bool) -> Result<()> {
+fn run_command(
+    ui: &mut Ui,
+    paths: &Paths,
+    operation: Operation,
+    plain: bool,
+    allow_insecure_gh_token_file: bool,
+) -> Result<()> {
     let store = Store::load(paths)?;
     let review = match &operation {
         Operation::Setup { preview, .. }
@@ -67,14 +79,14 @@ fn run_command(ui: &mut Ui, paths: &Paths, operation: Operation, plain: bool) ->
         } => migrate(ui, paths, store, preview),
         Operation::Setup {
             profile, preview, ..
-        } => setup(ui, paths, store, &profile, preview),
+        } => setup(ui, paths, store, &profile, preview, allow_insecure_gh_token_file),
 
         Operation::List => list(ui, paths, &store, plain),
 
         Operation::Check {
             repository,
             network,
-        } => check(ui, paths, &store, &repository, network),
+        } => check(ui, paths, &store, &repository, network, allow_insecure_gh_token_file),
         Operation::Remove { profile, preview } => remove(ui, paths, store, &profile, preview),
         Operation::Uninstall { preview } => crate::uninstall::run(ui, paths, &store, preview),
         Operation::MigrateInstall { preview } => {
@@ -392,7 +404,14 @@ fn history_warning(path: &Path) -> String {
     )
 }
 
-fn setup(ui: &mut Ui, paths: &Paths, store: Store, name: &str, preview: bool) -> Result<()> {
+fn setup(
+    ui: &mut Ui,
+    paths: &Paths,
+    store: Store,
+    name: &str,
+    preview: bool,
+    allow_insecure_gh_token_file: bool,
+) -> Result<()> {
     profiles::validate_name(name)?;
     let current = store.current()?;
     let git = Git::find()?;
@@ -434,6 +453,7 @@ fn setup(ui: &mut Ui, paths: &Paths, store: Store, name: &str, preview: bool) ->
         setup::Options {
             initial: name,
             reconciliation,
+            allow_insecure_gh_token_file,
         },
         &discovery,
     )?
@@ -1041,6 +1061,7 @@ fn check(
     store: &Store,
     repository: &Path,
     network: bool,
+    allow_insecure_gh_token_file: bool,
 ) -> Result<()> {
     let revision = store.current()?;
     let changed = revision.first_changed_path()?;
@@ -1082,6 +1103,7 @@ fn check(
         &gitdir,
         &revision.profiles,
         network && changed.is_none(),
+        allow_insecure_gh_token_file,
         &mut sections,
     );
     if !warnings.is_empty() || sections.iter().any(|(_, lines)| !lines.is_empty()) {
@@ -1107,6 +1129,7 @@ fn check_repository(
     gitdir: &Path,
     profiles: &Profiles,
     network: bool,
+    allow_insecure_gh_token_file: bool,
     sections: &mut [(&str, Vec<String>); 5],
 ) -> Result<()> {
     let [
@@ -1223,11 +1246,23 @@ fn check_repository(
         if let Some((name, account)) = selected.filter(|(_, account)| account.method == Method::Gh)
         {
             let directory = profiles.entries[name].gh_dir(paths, name);
-            auth::verify_github_account(host, &account.user, directory.as_deref())?;
+            auth::verify_github_account(
+                host,
+                &account.user,
+                directory.as_deref(),
+                allow_insecure_gh_token_file,
+            )?;
 
+            let store_desc = if allow_insecure_gh_token_file {
+                "credential store"
+            } else if cfg!(target_os = "macos") {
+                "Keychain"
+            } else {
+                "OS keyring"
+            };
             verification.push(format!(
-                "Managed GitHub login {} verified in Keychain.",
-                account.user
+                "Managed GitHub login {} verified in {store_desc}.",
+                account.user,
             ));
         }
         process::checked(

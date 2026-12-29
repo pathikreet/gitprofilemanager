@@ -28,6 +28,7 @@ pub(super) fn run(
     discovered: &Discovery,
 ) -> Result<Option<Plan>> {
     let mut draft = Draft::from_saved(current, options.reconciliation);
+    draft.allow_insecure_gh_token_file = options.allow_insecure_gh_token_file;
     let global = global_route(git)?;
     let mut priority_chosen = false;
     let mut step = Step::Reuse;

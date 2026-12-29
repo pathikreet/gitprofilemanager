@@ -6,9 +6,99 @@ fail() {
     exit 1
 }
 
+require_cmd() {
+    command -v "$1" >/dev/null 2>&1 || fail "Missing required tool: $1."
+}
+
 [ "$#" -le 1 ] || fail "Usage: sh install.sh [version]"
-[ "$(uname -s)" = Darwin ] || fail "This installer requires macOS."
 : "${HOME:?Set HOME to your home directory}"
+
+os=$(uname -s)
+is_wsl=false
+case "$os" in
+    Darwin)
+        target='universal-apple-darwin'
+        archive_ext='zip'
+        platform_label='this Mac'
+        ;;
+    Linux)
+        arch=$(uname -m)
+        case "$arch" in
+            x86_64|amd64) target='x86_64-unknown-linux-gnu' ;;
+            aarch64|arm64) target='aarch64-unknown-linux-gnu' ;;
+            *) fail "Unsupported Linux architecture: $arch. Supported architectures: x86_64, aarch64." ;;
+        esac
+        archive_ext='tar.gz'
+        if [ -n "${WSL_DISTRO_NAME:-}" ] || { [ -r /proc/version ] && grep -qiE 'microsoft|wsl' /proc/version; }; then
+            is_wsl=true
+            platform_label='this WSL environment'
+        else
+            platform_label='this Linux system'
+        fi
+        has_glibc=unknown
+        if command -v ldd >/dev/null 2>&1; then
+            ldd_out=$(ldd --version 2>&1 || true)
+            case "$ldd_out" in
+                *musl*|*MUSL*) has_glibc=false ;;
+                *GLIBC*|*'GNU libc'*|*'GNU C Library'*) has_glibc=true ;;
+            esac
+        fi
+        if [ "$has_glibc" = unknown ]; then
+            case "$target" in
+                x86_64-unknown-linux-gnu)
+                    if [ -e /lib64/ld-linux-x86-64.so.2 ] ||
+                        [ -e /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 ] ||
+                        [ -e /lib/ld-linux-x86-64.so.2 ]; then
+                        has_glibc=true
+                    else
+                        has_glibc=false
+                    fi
+                    ;;
+                aarch64-unknown-linux-gnu)
+                    if [ -e /lib/ld-linux-aarch64.so.1 ] ||
+                        [ -e /lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 ] ||
+                        [ -e /lib64/ld-linux-aarch64.so.1 ]; then
+                        has_glibc=true
+                    else
+                        has_glibc=false
+                    fi
+                    ;;
+            esac
+        fi
+        if [ "$has_glibc" = false ]; then
+            fail "Prebuilt Linux gpm binaries ($target) require glibc (such as Ubuntu, Debian, Fedora, or Arch). musl-based distributions such as Alpine are not currently supported; use a glibc-based distribution or build from source with 'cargo install --path . --locked'."
+        fi
+        ;;
+    *) fail "This installer supports macOS and Linux (including WSL)." ;;
+esac
+
+require_cmd curl
+require_cmd mktemp
+require_cmd install
+
+if [ "$os" = Linux ]; then
+    require_cmd tar
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256_file() { sha256sum "$1"; }
+    elif command -v shasum >/dev/null 2>&1; then
+        sha256_file() { shasum -a 256 "$1"; }
+    else
+        fail "Missing required tool: sha256sum or shasum."
+    fi
+else
+    require_cmd unzip
+    if command -v shasum >/dev/null 2>&1; then
+        sha256_file() { shasum -a 256 "$1"; }
+    elif command -v sha256sum >/dev/null 2>&1; then
+        sha256_file() { sha256sum "$1"; }
+    else
+        fail "Missing required tool: shasum or sha256sum."
+    fi
+fi
+
+if "$is_wsl"; then
+    printf 'Detected WSL; installing Linux gpm (%s) into %s/.local/bin/gpm.\n' "$target" "$HOME"
+fi
 
 fetch() {
     curl -fsSL --proto '=https' --proto-redir '=https' "$@"
@@ -33,7 +123,7 @@ case "$tag" in
     *) fail "Invalid release version: $tag" ;;
 esac
 
-archive="gpm-${tag}-universal-apple-darwin.zip"
+archive="gpm-${tag}-${target}.${archive_ext}"
 download="$releases/download/$tag"
 
 caller=$(pwd -P)
@@ -43,13 +133,18 @@ trap 'exit 1' HUP INT TERM
 cd "$scratch"
 
 fetch --fail-early -O "$download/$archive" -O "$download/$archive.sha256" ||
-    fail "Couldn't download the ZIP and checksum for $tag. See $releases."
+    fail "Couldn't download the archive and checksum for $tag ($target). See $releases."
 expected=$(cat "$archive.sha256")
-actual=$(shasum -a 256 "$archive")
+actual=$(sha256_file "$archive")
 [ "$actual" = "$expected" ] || fail "SHA-256 verification failed for $archive."
-unzip -q "$archive" gpm
 
-reported=$(./gpm --version) || fail "The downloaded binary could not run on this Mac."
+if [ "$os" = Darwin ]; then
+    unzip -q "$archive" gpm
+else
+    tar -xzf "$archive" gpm
+fi
+
+reported=$(./gpm --version) || fail "The downloaded binary could not run on $platform_label."
 [ "$reported" = "gpm ${tag#v}" ] || fail "The binary version does not match $tag."
 bin_dir="$HOME/.local/bin"
 
@@ -86,12 +181,24 @@ else
                 fail "Couldn't inspect the existing Git configuration."
             fi
         fi
+        existing_state=no
+        if [ -e "$HOME/Library/Application Support/GitProfileManager/manifest.json" ]; then
+            existing_state=yes
+        elif [ "$os" = Linux ]; then
+            case "${XDG_STATE_HOME:-}" in
+                /*) xdg_state=$XDG_STATE_HOME ;;
+                *) xdg_state="$HOME/.local/state" ;;
+            esac
+            if [ -e "$xdg_state/gitprofilemanager/manifest.json" ]; then
+                existing_state=yes
+            fi
+        fi
         if command -v gpm >/dev/null 2>&1 ||
             [ -e "$bin_dir/gpm" ] || [ -e /usr/local/bin/gpm ] ||
             [ -n "${GITPROFILEMANAGER_STATE_DIR:-}" ] ||
             [ -e "$HOME/.gitprofilemanager-state-dir" ] ||
             [ -e "$bin_dir/.gitprofilemanager/manifest.json" ] ||
-            [ -e "$HOME/Library/Application Support/GitProfileManager/manifest.json" ] ||
+            [ "$existing_state" = yes ] ||
             [ "$managed" = yes ]; then
             fail "$tag does not support migrating an existing installation. Use a newer release."
         fi

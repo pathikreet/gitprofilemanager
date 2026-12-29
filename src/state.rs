@@ -1892,6 +1892,7 @@ mod tests {
             },
             true,
             &[],
+            false,
         )?;
         assert_eq!(fs::read(&fixture.paths.global)?, before_global);
         assert_eq!(
@@ -1910,6 +1911,7 @@ mod tests {
             },
             true,
             &[],
+            false,
         )
         .unwrap_err();
 
@@ -1948,6 +1950,7 @@ mod tests {
             },
             true,
             &[],
+            false,
         )?;
         assert_eq!(
             fs::read(fixture.paths.state.join(MANIFEST))?,
@@ -2751,6 +2754,7 @@ mod tests {
             },
             true,
             &[],
+            false,
         )?;
         assert_eq!(fs::read(&fixture.paths.global)?, edited);
         assert_eq!(
@@ -3148,6 +3152,7 @@ mod tests {
             },
             true,
             &[],
+            false,
         )?;
         assert_eq!(fs::read(&fixture.paths.global)?, global_before);
         assert_eq!(fs::read(fixture.paths.state.join(MANIFEST))?, state_before);
