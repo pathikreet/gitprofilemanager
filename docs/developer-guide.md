@@ -40,7 +40,7 @@ Run this from the workspace root after building. The subshell keeps the environm
 )
 ```
 
-For an interactive smoke test, add the following commands **inside that subshell** after the preview. In the setup tree, open `work` and enter `~/Projects/Company Code` as its directory. No path is preselected. Enter made-up author details and save the route without opening provider accounts. Return to the top-level tree and review the plan. To exercise a multi-profile setup, choose a separate directory for another profile before applying and confirm `gpm history` still shows just one applied revision. The temporary home does not isolate your macOS Keychain; do not approve login, dependency installation, remote verification, or repository cleanup during this test.
+For an interactive smoke test, add the following commands **inside that subshell** after the preview. In the wizard, choose `~/Projects/Company Code` as the folder, enter made-up author details, and keep both Git and GitHub CLI sign-in unchanged. Review and apply. To test multiple profiles in one revision, choose **Open advanced setup** at the review step and add another profile before applying. The temporary home does not isolate your macOS Keychain; do not approve login, dependency installation, remote verification, or repository cleanup during this test.
 
 ```sh
 ./target/debug/gpm setup
@@ -60,6 +60,7 @@ To exercise reconciliation, start a separate sandbox with a sample global config
 | [main.rs](../src/main.rs) | Clap declarations, top-level dispatch, exit codes, and the hidden Git credential-helper entry point. |
 | [app.rs](../src/app.rs) | Command orchestration: inspect, dispatch, commit, and report. |
 | [setup.rs](../src/setup.rs) | Tree structure, in-memory profile drafts, required route steps, and combined review. |
+| [getting_started.rs](../src/setup/getting_started.rs) | Getting Started wizard for users with no saved profiles; uses the same draft and approval path as the editing tree. |
 | [ui.rs](../src/ui.rs) | Shared Ratatui views and terminal lifecycle, keyboard navigation, and the equivalent plain reports and prompts. |
 | [profiles.rs](../src/profiles.rs) | Profile, route, identity, and account data; validation; rendering of manager-owned Git config. |
 | [state.rs](../src/state.rs) | Manifest, protected baseline, history retention, transaction planning, recovery, and rollback. |

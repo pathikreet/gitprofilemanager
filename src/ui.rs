@@ -79,6 +79,7 @@ pub enum Selection {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MenuLayout {
     Choices,
+    Review,
     SetupTree,
     ProfileTree,
 
@@ -395,7 +396,7 @@ impl Ui {
                         Tone::Heading.stderr(format_args!("{}.", i + 1)),
                         row.line()
                     );
-                    if !row.detail.is_empty() {
+                    if layout != MenuLayout::Review && !row.detail.is_empty() {
                         eprintln!("     {}", display(&row.detail));
                     }
                 }
@@ -861,6 +862,11 @@ fn render_menu(
             "Choices",
             " Selected ",
         ),
+        MenuLayout::Review => (
+            "Up/Down Move  |  Enter Open  |  Esc Back",
+            "Review sections",
+            " Selected ",
+        ),
         MenuLayout::SetupTree => (
             "Up/Down Move  |  Enter Open  |  Left/Right Fold/Expand  |  ? Details  |  Esc Back",
             "Setup options",
@@ -954,7 +960,7 @@ fn render_menu(
     };
     frame.render_stateful_widget(list.block(panel(list_title, accent)), list_area, state);
     if let Some(area) = detail_area {
-        let detail = if tree || layout == MenuLayout::History {
+        let detail = if tree || matches!(layout, MenuLayout::History | MenuLayout::Review) {
             let mut lines = vec![Line::styled(
                 display(&row.label),
                 Style::new().add_modifier(Modifier::BOLD),

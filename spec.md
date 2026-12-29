@@ -8,7 +8,7 @@ This specification consolidates the original multi-profile Git and GitHub CLI se
 
 ## 1. Scope and defaults
 
-**Setup defaults to creating only a `work` profile. Any existing Git setup—personal, work, custom, or unclassified—is preserved unless the user explicitly approves a change during reconciliation.**
+**Getting Started offers to adopt existing directory profiles first. A newly created profile defaults to `work`. Existing Git settings are preserved unless the user explicitly approves changes.**
 
 - Support `work`, `personal`, and user-named profiles. Users may add or remove profiles after initial setup.
 - A profile can have multiple Git author identities and multiple provider accounts, including more than one account or identity on the same host.
@@ -156,7 +156,7 @@ When `osxkeychain` is selected, the tool generates these settings in manager-own
  
 ## 4. Setup and reconciliation TUI
 
-Present setup as a navigable tree with branches for existing Git configuration and for each selected profile. Each profile contains directory routes, and each directory contains a required Git author identity step plus an optional provider accounts step. Start with `work` unless the user selects another initial profile. Allow adding more profiles, revisiting branches, or discarding draft changes without restarting setup. Review all completed profiles together and apply them as one revision only after approval. Canceling discards the draft without changing Git config.
+When no profiles are saved, guide the user through five steps: adopt existing directory rules or use the current global author as a starting point; confirm the folders, commit identity, and optional Git HTTPS account; preserve existing Git settings and choose precedence; optionally configure GitHub CLI; then review and apply. Users can go back without losing staged choices. Offer the navigable setup tree from review for additional profiles or folders, and open it directly when profiles are already saved. Review all completed profiles together and apply them as one revision only after approval. Canceling discards the draft without changing Git config.
 
 Use a shared, keyboard-operable TUI for user-facing command results, previews, and approvals, with visible selection and status that do not rely on color. Provide a line-oriented alternative with the same draft, review, and approval behavior. Previews never require approval or modify state, and run without interaction when output is redirected. Restore the terminal before launching external interactive processes, on cancellation, and on exit. Keep help, version, and the credential-helper protocol as plain CLI output.
 
@@ -249,7 +249,7 @@ Candidate `gpm` operations: `setup`, `list`, `remove`, `rollback`, `nuke`, and a
  
 ## 8. Acceptance criteria
 
-1. Default setup offers only `work`; declining a reconciliation step leaves the relevant existing setup unchanged. Moving a Git config preserves its original contents and previews any change in scope outside the managed root.
+1. Getting Started offers adoption before creating a profile. Reusing the global author offers `work` by default; skipping GitHub CLI setup leaves its configuration unchanged. Moving a Git config preserves its original contents and previews any change in scope outside the managed root.
 2. Verify the effective author and its origin in repositories under a managed root, a narrower subroot, a registered existing directory, and an unmanaged root. Existing local and worktree overrides continue to win where applicable.
 3. Verify GitHub.com plus GHES and GitHub-compatible fallback scenarios separately from Bitbucket helper behavior. For two accounts on the same host, parallel Git operations from different roots use the intended credentials without relying on shared `gh` account switching. Verify first-clone behavior where account selection is otherwise ambiguous.
 4. Repeat setup without producing duplicate entries or spurious revisions. Interrupt a multi-file change and confirm the recovery path restores a consistent state. Simulate an external config edit and confirm rollback surfaces the conflict.

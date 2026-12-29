@@ -396,18 +396,17 @@ fn setup(ui: &mut Ui, paths: &Paths, store: Store, name: &str, preview: bool) ->
     profiles::validate_name(name)?;
     let current = store.current()?;
     let git = Git::find()?;
-    let gh_lines = gh_reconciliation_lines(paths)?;
     let reconciliation = setup::Reconciliation::inspect(paths, &git, &store, &current.profiles)?;
     let user_config = current.profiles.user_config(store.original()?);
     let discovery = crate::adopt::discover(paths, &git, &user_config, &current.profiles)?;
     if preview {
         let mut lines = inspection_lines(paths, &git)?;
         lines.extend(profile_lines(&current.profiles));
-        lines.extend(gh_lines);
+        lines.extend(gh_reconciliation_lines(paths)?);
         lines.push(if current.profiles.prefer_profile_config {
             "Git profile priority: profile settings take priority and global settings remain a fallback. Apply setup to update older layouts.".into()
         } else {
-            format!("In the setup tree, choose {} > {} to keep global settings as a fallback.", setup::GIT_PROFILE_PRIORITY, setup::PRIORITISE_PROFILE_SETTINGS)
+            "Setup can prioritise profile settings in their folders while keeping global settings as a fallback.".into()
         });
         if reconciliation.can_keep_in_place() {
             lines.push("Detected existing directory-based includeIf rules. Setup can keep them in the global Git config.".into());
@@ -461,7 +460,7 @@ fn setup(ui: &mut Ui, paths: &Paths, store: Store, name: &str, preview: bool) ->
 fn gh_reconciliation_lines(paths: &Paths) -> Result<Vec<String>> {
     Ok(gh_cli::global_config(paths)?.map_or_else(Vec::new, |path| vec![
         format!("Detected global GitHub CLI configuration at {} (credentials hidden).", path.display()),
-        "In the setup tree, choose Reconcile GitHub CLI configuration to keep it as-is or move it to a profile.".into(),
+        "Setup can keep GitHub CLI as-is, use a separate login, or move its config to a profile.".into(),
     ]))
 }
 

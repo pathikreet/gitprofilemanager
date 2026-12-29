@@ -54,9 +54,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Operation {
-    /// Inspect Git and configure one or more profiles in a setup tree.
+
+    /// Inspect Git, open the Getting Started wizard, or edit saved profiles.
     Setup {
-        /// Profile to stage when opening the setup tree.
+        /// Name for a new profile, or the saved profile to open.
         #[arg(long, default_value = "work")]
         profile: String,
 
