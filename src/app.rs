@@ -1226,8 +1226,13 @@ fn check_repository(
             auth::verify_github_account(host, &account.user, directory.as_deref())?;
 
             verification.push(format!(
-                "Managed GitHub login {} verified in Keychain.",
-                account.user
+                "Managed GitHub login {} verified in {}.",
+                account.user,
+                if cfg!(target_os = "macos") {
+                    "Keychain"
+                } else {
+                    "OS keyring"
+                }
             ));
         }
         process::checked(

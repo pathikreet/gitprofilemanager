@@ -636,7 +636,12 @@ fn list_plain_groups_saved_folders_without_changing_redirected_list() -> Result<
         "  Folder: {}\n    Commit author: Client Author",
         client.display()
     )));
-    assert!(client_section.contains("github.com: client-login (macOS Keychain)"));
+    let keychain_label = if cfg!(target_os = "macos") {
+        "macOS Keychain"
+    } else {
+        "macOS Keychain (macOS only)"
+    };
+    assert!(client_section.contains(&format!("github.com: client-login ({keychain_label})")));
     assert!(lab_section.contains("Git HTTPS accounts: none saved for this folder"));
     assert!(lab_section.contains("Run `gpm check` in a checkout"));
     assert!(!lab_section.contains("client-login"));
@@ -647,7 +652,7 @@ fn list_plain_groups_saved_folders_without_changing_redirected_list() -> Result<
     assert_eq!(
         String::from_utf8(redirected.stdout)?,
         format!(
-            "personal  {}\n  author: Personal Author <author@example.test>\nwork  {}\n  author: Client Author <author@example.test>\n  initial branch: main\n  github.com: client-login (macOS Keychain)\nwork  {}\n  author: Lab Author <author@example.test>\n  initial branch: main\n",
+            "personal  {}\n  author: Personal Author <author@example.test>\nwork  {}\n  author: Client Author <author@example.test>\n  initial branch: main\n  github.com: client-login ({keychain_label})\nwork  {}\n  author: Lab Author <author@example.test>\n  initial branch: main\n",
             personal.display(),
             client.display(),
             lab.display(),
@@ -672,7 +677,11 @@ fn list_plain_groups_saved_folders_without_changing_redirected_list() -> Result<
 fn installed_copies_use_the_same_confirmed_state() -> Result<()> {
     let sandbox = tempfile::tempdir()?;
     let home = sandbox.path().canonicalize()?;
-    let shared = home.join("Library/Application Support/GitProfileManager");
+    let shared = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/GitProfileManager")
+    } else {
+        home.join(".local/state/gitprofilemanager")
+    };
     let legacy = home.join(".local/bin/.gitprofilemanager");
     let first = home.join("bin/gpm");
     let second = home.join(".local/bin/gpm");

@@ -70,7 +70,7 @@ enum Operation {
         migrate: bool,
     },
 
-    /// Set up profile-aware GitHub CLI (gh) with source <(gpm setup-shell) (zsh).
+    /// Set up profile-aware GitHub CLI (gh) for zsh or bash.
     #[command(
         after_help = r#"Running `gpm setup-shell` alone only prints the script. Source it to start
 setup. Once you approve the launcher, `gh` can use the current folder's
@@ -86,7 +86,7 @@ bash: source /dev/fd/3 3<<<"$(gpm setup-shell)""#
     Check {
         #[arg(default_value = ".")]
         repository: PathBuf,
-        /// Explicitly check HTTPS access and verify the configured GitHub Keychain account.
+        /// Explicitly check HTTPS access and verify the configured GitHub credential account.
         #[arg(long)]
         network: bool,
     },

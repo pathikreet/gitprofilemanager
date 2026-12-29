@@ -1424,9 +1424,17 @@ fn edit_accounts(ui: &mut Ui, accounts: &mut BTreeMap<String, Account>) -> Resul
             &format!("Setup / HTTPS credentials / {host}"),
             &[
                 "Leave existing selection unchanged",
-                "GitHub CLI / Keychain (recommended for GitHub and GHES)",
+                if cfg!(target_os = "macos") {
+                    "GitHub CLI / Keychain (recommended for GitHub and GHES)"
+                } else {
+                    "GitHub CLI / keyring (recommended for GitHub and GHES)"
+                },
                 "Plain Git / Git Credential Manager (provider OAuth where supported)",
-                "Plain Git / macOS Keychain (provider token flow)",
+                if cfg!(target_os = "macos") {
+                    "Plain Git / macOS Keychain (provider token flow)"
+                } else {
+                    "Plain Git / macOS Keychain (macOS only)"
+                },
                 "Remove this managed credential route",
             ],
             0,

@@ -65,10 +65,32 @@ pub fn home_dir() -> Result<PathBuf> {
 }
 
 pub fn global_config(home: &Path, cwd: &Path) -> Result<PathBuf> {
-    match env::var_os("GIT_CONFIG_GLOBAL") {
-        Some(path) => absolute(home, cwd, Path::new(&path)),
-        None => Ok(home.join(".gitconfig")),
+    if let Some(path) = env::var_os("GIT_CONFIG_GLOBAL") {
+        return absolute(home, cwd, Path::new(&path));
     }
+    Ok(resolve_global_config(
+        home,
+        env::var_os("XDG_CONFIG_HOME").as_deref(),
+    ))
+}
+
+fn resolve_global_config(home: &Path, xdg_config_home: Option<&std::ffi::OsStr>) -> PathBuf {
+    let dotfile = home.join(".gitconfig");
+    if dotfile.symlink_metadata().is_ok() {
+        return dotfile;
+    }
+    let xdg = xdg_config_home
+        .filter(|value| !value.is_empty())
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .map_or_else(
+            || home.join(".config/git/config"),
+            |path| path.join("git/config"),
+        );
+    if xdg.symlink_metadata().is_ok() {
+        return xdg;
+    }
+    dotfile
 }
 
 pub fn portable_bin<'a>(home: &Path, exe: &'a Path) -> Option<&'a Path> {
@@ -105,4 +127,47 @@ pub fn absolute(home: &Path, cwd: &Path, path: &Path) -> Result<PathBuf> {
     }
     text(&normalized)?;
     Ok(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_config_falls_back_to_xdg_only_when_gitconfig_missing() -> Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let home = sandbox.path().canonicalize()?;
+        let dotfile = home.join(".gitconfig");
+        let default_xdg = home.join(".config/git/config");
+        let custom_root = sandbox.path().join("xdg");
+        let custom_xdg = custom_root.join("git/config");
+
+        // Neither exists: default to ~/.gitconfig for new files.
+        assert_eq!(resolve_global_config(&home, None), dotfile);
+
+        // XDG default exists, ~/.gitconfig does not: use XDG.
+        fs::create_dir_all(default_xdg.parent().unwrap())?;
+        fs::write(&default_xdg, "")?;
+        assert_eq!(resolve_global_config(&home, None), default_xdg);
+        assert_eq!(
+            resolve_global_config(&home, Some(std::ffi::OsStr::new("relative"))),
+            default_xdg
+        );
+
+        // Custom absolute XDG_CONFIG_HOME exists: prefer it.
+        fs::create_dir_all(custom_xdg.parent().unwrap())?;
+        fs::write(&custom_xdg, "")?;
+        assert_eq!(
+            resolve_global_config(&home, Some(custom_root.as_os_str())),
+            custom_xdg
+        );
+
+        // ~/.gitconfig exists: always prefer ~/.gitconfig.
+        fs::write(&dotfile, "")?;
+        assert_eq!(
+            resolve_global_config(&home, Some(custom_root.as_os_str())),
+            dotfile
+        );
+        Ok(())
+    }
 }

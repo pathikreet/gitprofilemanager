@@ -5,8 +5,7 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     common::{
         files::{Image, require_regular_ancestors},
-        paths::{LEGACY_PACKAGE_EXECUTABLE, Paths, portable_bin},
-        process,
+        paths::{Paths, portable_bin},
         terminal::Tone,
     },
     profiles::has_managed_header,
@@ -14,13 +13,21 @@ use crate::{
     ui::Ui,
 };
 
+#[cfg(target_os = "macos")]
+use crate::common::{paths::LEGACY_PACKAGE_EXECUTABLE, process};
+
+#[cfg(target_os = "macos")]
 const PACKAGE_ID: &str = "org.gitprofilemanager.gpm";
+#[cfg(target_os = "macos")]
 const PATH_ENTRY: &str = "/private/etc/paths.d/gpm";
+#[cfg(target_os = "macos")]
 const PKGUTIL: &str = "/usr/sbin/pkgutil";
+#[cfg(target_os = "macos")]
 const SUDO: &str = "/usr/bin/sudo";
 
 #[derive(PartialEq, Eq)]
 enum Kind {
+    #[cfg(target_os = "macos")]
     Package,
     Portable,
 }
@@ -42,6 +49,7 @@ impl Installation {
             paths.exe.display()
         );
 
+        #[cfg(target_os = "macos")]
         let kind = if paths.exe == Path::new(LEGACY_PACKAGE_EXECUTABLE) {
             ensure!(
                 metadata.uid() == 0,
@@ -50,22 +58,10 @@ impl Installation {
             verify_package()?;
             Kind::Package
         } else {
-            let bin = portable_bin(&paths.home, &paths.exe)
-                .filter(|_| paths.exe.ends_with(env!("CARGO_BIN_NAME")))
-                .context("This executable is not a supported package or portable install. Use its original installation method to remove it.")?;
-            let owner = fs::metadata(&paths.home)?.uid();
-            ensure!(
-                metadata.uid() == owner && fs::metadata(bin)?.uid() == owner,
-                "The portable executable and its bin directory must be user-owned."
-            );
-            let install_root = bin.parent().context("The bin directory has no parent.")?;
-            ensure!(
-                !install_root.join(".crates2.json").try_exists()?
-                    && !install_root.join(".crates.toml").try_exists()?,
-                "This bin directory is managed by Cargo. Detach managed profiles before running `cargo uninstall gitprofilemanager`."
-            );
-            Kind::Portable
+            inspect_portable(paths, &metadata)?
         };
+        #[cfg(not(target_os = "macos"))]
+        let kind = inspect_portable(paths, &metadata)?;
         Ok(Self {
             kind,
             device: metadata.dev(),
@@ -75,6 +71,7 @@ impl Installation {
 
     fn remove(&self, paths: &Paths) -> Result<()> {
         match self.kind {
+            #[cfg(target_os = "macos")]
             Kind::Package => {
                 process::interactive(
                     process::command(Path::new(SUDO)).args(["/bin/rm", "-f", "--", PATH_ENTRY]),
@@ -101,6 +98,29 @@ impl Installation {
     }
 }
 
+fn inspect_portable(paths: &Paths, metadata: &fs::Metadata) -> Result<Kind> {
+    let unsupported = if cfg!(target_os = "macos") {
+        "This executable is not a supported package or portable install. Use its original installation method to remove it."
+    } else {
+        "This executable is not a supported portable install. Use its original installation method to remove it."
+    };
+    let bin = portable_bin(&paths.home, &paths.exe)
+        .filter(|_| paths.exe.ends_with(env!("CARGO_BIN_NAME")))
+        .context(unsupported)?;
+    let owner = fs::metadata(&paths.home)?.uid();
+    ensure!(
+        metadata.uid() == owner && fs::metadata(bin)?.uid() == owner,
+        "The portable executable and its bin directory must be user-owned."
+    );
+    let install_root = bin.parent().context("The bin directory has no parent.")?;
+    ensure!(
+        !install_root.join(".crates2.json").try_exists()?
+            && !install_root.join(".crates.toml").try_exists()?,
+        "This bin directory is managed by Cargo. Detach managed profiles before running `cargo uninstall gitprofilemanager`."
+    );
+    Ok(Kind::Portable)
+}
+
 pub fn run(ui: &mut Ui, paths: &Paths, store: &Store, preview: bool) -> Result<()> {
     let install = Installation::inspect(paths)?;
     let title = "Uninstall / Review installation";
@@ -108,6 +128,7 @@ pub fn run(ui: &mut Ui, paths: &Paths, store: &Store, preview: bool) -> Result<(
         "Uninstall plan:\n  Remove executable: {}",
         paths.exe.display()
     )];
+    #[cfg(target_os = "macos")]
     if install.kind == Kind::Package {
         lines.extend([
             format!("  Remove package PATH registration: {PATH_ENTRY}"),
@@ -184,6 +205,7 @@ fn configuration_blocker(paths: &Paths, store: &Store) -> Result<Option<&'static
     Ok(None)
 }
 
+#[cfg(target_os = "macos")]
 fn verify_package() -> Result<()> {
     let receipt = process::checked(
         process::command(Path::new(PKGUTIL)).args(["--files", PACKAGE_ID]),

@@ -1,6 +1,6 @@
 # GitProfileManager
 
-`gpm` is the GitProfileManager CLI for directory-based Git profiles on Apple Silicon and Intel Macs. It keeps Git author identity separate from provider credentials and uses Git's own `includeIf` routing. See [the v1 specification](./spec.md).
+`gpm` is the GitProfileManager CLI for directory-based Git profiles on macOS, Linux, and Windows WSL. It keeps Git author identity separate from provider credentials and uses Git's own `includeIf` routing. See [the v1 specification](./spec.md).
 
 See the [gpm manual](./docs/user-guide.md) for the full [command reference](./docs/user-guide.md#command-reference), examples, and setup walkthrough. Run `gpm -h` for built-in help or `gpm -v` to see the installed version.
 
@@ -8,9 +8,36 @@ See the [gpm manual](./docs/user-guide.md) for the full [command reference](./do
 
 ## Install
 
-On an Apple Silicon or Intel Mac, use the [one-command terminal installer](./docs/user-guide.md#install-from-the-terminal) or [download the ZIP and install it manually](./docs/user-guide.md#optional-install-the-zip-manually). Neither requires administrator access. You need Git, but **not Rust or Cargo**. Linux is not currently supported.
+`gpm` supports Apple Silicon and Intel macOS, Linux (`x86_64` and `aarch64`, glibc), and Windows WSL2 (with `$HOME` on `ext4`). You need Git, but **not Rust or Cargo**, and no administrator access is required.
 
-The default release is not Apple Developer ID-signed or notarized. If a release also offers a signed `.pkg`, you can [use it instead](./docs/user-guide.md#optional-install-the-signed-pkg). Both official installers use `~/.local/bin/gpm` for the current user.
+Use the single-command installer from the [user guide](./docs/user-guide.md#install-from-the-terminal):
+
+- **macOS, Linux, or inside WSL:**
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/pathikreet/gitprofilemanager/main/scripts/install.sh | sh
+  ```
+
+  To pin a release version, pass `-s -- v0.1.0` after `sh` (for example, `... | sh -s -- v0.1.0`).
+
+- **Windows PowerShell (installs into WSL):**
+
+  ```powershell
+  irm https://raw.githubusercontent.com/pathikreet/gitprofilemanager/main/scripts/install.ps1 | iex
+  ```
+
+  To pin a version or target a specific WSL distro, set `$env:GPM_VERSION` and/or `$env:GPM_DISTRO` before running `irm ... | iex`, or invoke the script file directly with `-Version` / `-Distro` (e.g. `.\scripts\install.ps1 -Version 0.1.0 -Distro Ubuntu`; also supports `-DryRun`). If your default WSL distro is Alpine (musl), pass `-Distro Ubuntu` / `$env:GPM_DISTRO = 'Ubuntu'`.
+
+> **Linux compatibility & CI note:** Prebuilt Linux binaries are built on `ubuntu-24.04` and require **glibc >= 2.39** (for example, Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch, or current WSL Ubuntu). Older glibc distros (such as Ubuntu 22.04) and musl-based distros (such as Alpine) are not covered by the prebuilt binaries—build from source with `cargo install --path . --locked` on those systems. In CI, `aarch64` (`arm64`) Linux builds use the `ubuntu-24.04-arm` GitHub-hosted runner, which requires a **public GitHub repository**.
+
+All official installers place the binary at `~/.local/bin/gpm` for the current user. On macOS, you can also [download the ZIP and install it manually](./docs/user-guide.md#optional-install-the-zip-manually), or—if a release offers one—use the optional signed [`.pkg` installer](./docs/user-guide.md#optional-install-the-signed-pkg) (macOS only; the default release is not Apple Developer ID-signed or notarized).
+
+Platform differences to keep in mind:
+
+- **State directory:** `~/Library/Application Support/GitProfileManager` on macOS; `${XDG_STATE_HOME:-$HOME/.local/state}/gitprofilemanager` on Linux and WSL.
+- **Release archives:** Universal `.zip` (plus optional signed `.pkg`) on macOS; glibc `.tar.gz` archives (`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`) on Linux and WSL.
+- **Credentials and `gh`:** `gpm` requires `gh` tokens in the OS keyring—Keychain on macOS, or a Secret Service provider (`gnome-keyring` / KWallet) on Linux and WSL (plaintext `hosts.yml` tokens are rejected). The `osxkeychain` credential method is macOS-only, and Homebrew auto-install of `gh` is used only on macOS or when `brew` is on `PATH`.
+- **Optional Trash cleanup:** Eligible repositories move to macOS Trash on macOS, and to the FreeDesktop XDG Trash (`$XDG_DATA_HOME/Trash` or `~/.local/share/Trash`) on Linux and WSL.
 
 Building from source is optional: run `cargo install --path . --locked` with a native Rust toolchain. See [where state lives](./docs/user-guide.md#choose-where-state-lives) before switching between installation methods.
 
@@ -30,7 +57,7 @@ The default name for a new profile is `work`; use `gpm setup --profile <name>` f
 
 In an interactive terminal, `gpm` opens full-screen views for command results, previews, and approvals. Use `gpm --plain <command>` for terminal text and numbered prompts with color instead of full-screen views. Set `NO_COLOR=1` for monochrome. Piped and redirected streams contain no terminal color codes.
 
-If you select the GitHub CLI credential method for Git HTTPS, `gpm` can offer to install `gh` and help with missing Keychain logins. To [enable profile-aware `gh` in your current shell](./docs/user-guide.md#profile-aware-gh), start setup with `source <(gpm setup-shell)` in zsh or use the Bash invocation in the guide. After you approve the PATH change, ordinary `gh` prefers the profile login and falls back to global if the profile has none. Use `gpm clone <https-url> <destination>` for a managed account when the initial clone needs an explicit Git credential route.
+If you select the GitHub CLI credential method for Git HTTPS, `gpm` can offer to install `gh` (when `brew` is available, or guide package-manager installation on Linux/WSL) and help with missing OS keyring logins (Keychain on macOS; Secret Service on Linux/WSL). To [enable profile-aware `gh` in your current shell](./docs/user-guide.md#profile-aware-gh), start setup with `source <(gpm setup-shell)` in zsh or use the Bash invocation in the guide. After you approve the PATH change, ordinary `gh` prefers the profile login and falls back to global if the profile has none. Use `gpm clone <https-url> <destination>` for a managed account when the initial clone needs an explicit Git credential route.
 
 ## Recovery and removal
 

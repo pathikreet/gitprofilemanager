@@ -119,8 +119,20 @@ impl Method {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Existing => "existing Git configuration",
-            Self::Gh => "GitHub CLI / Keychain",
-            Self::Keychain => "macOS Keychain",
+            Self::Gh => {
+                if cfg!(target_os = "macos") {
+                    "GitHub CLI / Keychain"
+                } else {
+                    "GitHub CLI / keyring"
+                }
+            }
+            Self::Keychain => {
+                if cfg!(target_os = "macos") {
+                    "macOS Keychain"
+                } else {
+                    "macOS Keychain (macOS only)"
+                }
+            }
             Self::Manager => "Git Credential Manager",
         }
     }
