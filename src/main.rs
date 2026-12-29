@@ -22,7 +22,7 @@ mod uninstall;
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use clap::{
-    ColorChoice, CommandFactory, Parser, Subcommand,
+    ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand,
     builder::styling::{AnsiColor, Styles},
     error::ErrorKind,
 };
@@ -48,8 +48,26 @@ struct Cli {
     /// Use plain output and numbered prompts instead of full-screen views.
     #[arg(long, global = true)]
     plain: bool,
+
+    /// Allow plaintext gh hosts.yml token files (requires mode 0600). STRONGLY DISCOURAGED in non-headless environments; prefer the OS keyring.
+    #[arg(long, global = true)]
+    allow_insecure_gh_token_file: bool,
+
     #[command(subcommand)]
     command: Operation,
+}
+
+const ALLOW_INSECURE_GH_TOKEN_FILE_HELP: &str = "Allow plaintext gh hosts.yml token files (requires mode 0600). STRONGLY DISCOURAGED in non-headless environments; prefer the OS keyring.";
+
+fn cli_command(color: ColorChoice) -> clap::Command {
+    let help = if color == ColorChoice::Never {
+        ALLOW_INSECURE_GH_TOKEN_FILE_HELP.to_owned()
+    } else {
+        format!("\x1b[1;31m{ALLOW_INSECURE_GH_TOKEN_FILE_HELP}\x1b[0m")
+    };
+    Cli::command()
+        .color(color)
+        .mut_arg("allow_insecure_gh_token_file", |arg| arg.help(help))
 }
 
 #[derive(Subcommand)]
@@ -70,7 +88,7 @@ enum Operation {
         migrate: bool,
     },
 
-    /// Set up profile-aware GitHub CLI (gh) for zsh or bash.
+    /// Set up profile-aware GitHub CLI (gh) for zsh or bash (e.g. source <(gpm setup-shell)).
     #[command(
         after_help = r#"Running `gpm setup-shell` alone only prints the script. Source it to start
 setup. Once you approve the launcher, `gh` can use the current folder's
@@ -176,8 +194,16 @@ fn main() -> ExitCode {
     }
 
     let args: Vec<_> = std::iter::once(invoked).chain(args).collect();
-    let cli = match Cli::try_parse_from(&args) {
-        Ok(cli) => cli,
+    let help_color = if terminal::stdout_supports_color() {
+        ColorChoice::Auto
+    } else {
+        ColorChoice::Never
+    };
+    let cli = match cli_command(help_color).try_get_matches_from(&args) {
+        Ok(matches) => match Cli::from_arg_matches(&matches) {
+            Ok(cli) => cli,
+            Err(error) => error.with_cmd(&cli_command(ColorChoice::Never)).exit(),
+        },
         Err(error) => {
             if matches!(
                 error.kind(),
@@ -196,10 +222,13 @@ fn main() -> ExitCode {
             } else {
                 ColorChoice::Never
             };
-            error.with_cmd(&Cli::command().color(color)).exit();
+            error.with_cmd(&cli_command(color)).exit();
         }
     };
 
+    if cli.allow_insecure_gh_token_file {
+        auth::warn_insecure_token_file();
+    }
     let findings = if matches!(cli.command, Operation::CredentialHelper { .. }) {
         Vec::new()
     } else {
@@ -209,6 +238,12 @@ fn main() -> ExitCode {
         };
         credential_routing::assess(cli.state_dir.as_deref(), target)
     };
+    let mut ui_findings = findings.clone();
+    if cli.allow_insecure_gh_token_file
+        && !matches!(cli.command, Operation::CredentialHelper { .. })
+    {
+        ui_findings.insert(0, auth::insecure_token_file_warning(auth::is_headless()));
+    }
     if !(matches!(cli.command, Operation::Setup { .. })
         && std::env::var_os("GITPROFILEMANAGER_SOURCED_SETUP").is_some())
     {
@@ -224,16 +259,29 @@ fn main() -> ExitCode {
             user,
             action,
             gh_config_dir,
-        } => auth::credential(&host, &user, &action, gh_config_dir.as_deref()),
+        } => auth::credential(
+            &host,
+            &user,
+            &action,
+            gh_config_dir.as_deref(),
+            cli.allow_insecure_gh_token_file,
+        ),
 
-        Operation::State => ui::Ui::run(cli.plain, &findings, |ui| {
+        Operation::State => ui::Ui::run(cli.plain, &ui_findings, |ui| {
             state_location::choose(ui, cli.state_dir.as_deref())
         }),
-        Operation::AddToPath { yes, login_shell } => ui::Ui::run(cli.plain, &findings, |ui| {
+        Operation::AddToPath { yes, login_shell } => ui::Ui::run(cli.plain, &ui_findings, |ui| {
             install_path::configure(ui, yes, login_shell.as_deref())
         }),
-        operation => common::paths::Paths::resolve(cli.state_dir.as_deref())
-            .and_then(|paths| app::run(&paths, operation, cli.plain, &findings)),
+        operation => common::paths::Paths::resolve(cli.state_dir.as_deref()).and_then(|paths| {
+            app::run(
+                &paths,
+                operation,
+                cli.plain,
+                &ui_findings,
+                cli.allow_insecure_gh_token_file,
+            )
+        }),
     };
 
     report(result)
@@ -253,6 +301,9 @@ fn warn_before_cli_display(args: &[std::ffi::OsString]) {
         .subcommand_required(false)
         .try_get_matches_from(args)
     {
+        if matches.get_flag("allow_insecure_gh_token_file") {
+            auth::warn_insecure_token_file();
+        }
         if matches.subcommand_name() == Some("credential-helper")
             || (matches.subcommand_name() == Some("setup")
                 && std::env::var_os("GITPROFILEMANAGER_SOURCED_SETUP").is_some())

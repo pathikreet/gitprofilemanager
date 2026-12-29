@@ -1,4 +1,7 @@
-use std::{fs, os::unix::fs::MetadataExt, path::Path};
+use std::{fs, os::unix::fs::MetadataExt};
+
+#[cfg(target_os = "macos")]
+use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 

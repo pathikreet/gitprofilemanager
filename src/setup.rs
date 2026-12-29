@@ -59,6 +59,7 @@ struct Draft<'a> {
     reconciliation: Reconciliation,
 
     gh_move: Option<(String, ConfigMove)>,
+    allow_insecure_gh_token_file: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -104,6 +105,7 @@ pub struct Options<'a> {
     pub initial: &'a str,
 
     pub reconciliation: Reconciliation,
+    pub allow_insecure_gh_token_file: bool,
 }
 
 pub fn wizard(
@@ -120,7 +122,9 @@ pub fn wizard(
     let result = if current.entries.is_empty() {
         getting_started::run(ui, paths, git, store, current, options, discovered)
     } else {
-        Draft::new(current, options.initial, options.reconciliation).run(
+        let mut draft = Draft::new(current, options.initial, options.reconciliation);
+        draft.allow_insecure_gh_token_file = options.allow_insecure_gh_token_file;
+        draft.run(
             ui,
             paths,
             git,
@@ -456,11 +460,23 @@ impl<'a> Draft<'a> {
                     if account.method == Method::Gh
                         && self.gh_move.as_ref().is_some_and(|(target, _)| target == name)
                     {
-                        return auth::verify_github_account(host, &account.user, None)
+                        return auth::verify_github_account(
+                            host,
+                            &account.user,
+                            None,
+                            self.allow_insecure_gh_token_file,
+                        )
                             .context("Sign in globally before staging the move, or move the config first and add this Git credential route afterward");
                     }
                     let directory = desired.entries[name].gh_dir(paths, name);
-                    auth::setup(ui, &account.method, host, &account.user, directory.as_deref())
+                    auth::setup(
+                        ui,
+                        &account.method,
+                        host,
+                        &account.user,
+                        directory.as_deref(),
+                        self.allow_insecure_gh_token_file,
+                    )
                         .with_context(|| format!("Set up credentials for {host}"))
                 });
             if let Err(error) = result {
@@ -576,6 +592,7 @@ impl<'a> Draft<'a> {
             profiles: original.clone(),
             reconciliation,
             gh_move: None,
+            allow_insecure_gh_token_file: false,
         }
     }
 
